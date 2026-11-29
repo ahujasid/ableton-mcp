@@ -105,6 +105,7 @@ INTEGRATION_COMMANDS = {
     "set_rack_chain": ("_cmd_set_rack_chain", True),
     "get_simpler": ("_cmd_get_simpler", False),
     "edit_simpler": ("_cmd_edit_simpler", True),
+    "delete_device": ("_cmd_delete_device", True),
 
     "get_structure": ("_cmd_get_structure", False),
     "edit_structure": ("_cmd_edit_structure", True),
@@ -1653,6 +1654,22 @@ class AbletonMCP(ControlSurface):
             changes.append((dev, "retrigger", params["retrigger"]))
         if not changes: raise ValueError("No Simpler change requested")
         return self._transaction(changes, lambda: self._cmd_get_simpler(params))
+
+    def _cmd_delete_device(self, params):
+        if set(params) - {"track_index", "track_type", "target_id", "expected_track_name", "device_path", "device_index", "device_id", "expected_class"}:
+            raise ValueError("Unknown device edit field")
+        track, device, path = self._resolve_device(params, True)
+        parent = track
+        for offset in range(1, len(path), 2):
+            parent = parent.devices[path[offset - 1]].chains[path[offset]]
+        if not callable(getattr(parent, "delete_device", None)):
+            raise ValueError("Host cannot delete devices here")
+        parent.delete_device(path[-1])
+        def deleted():
+            if any(same_live_object(device, current) for current in parent.devices):
+                raise CommandFailure("delete_unverified", "Device deletion not observed; do not automatically retry")
+            return {"deleted": True, "device_path": path}
+        return DeferredOperation(deleted)
 
 
     def _cmd_get_structure(self, params):
