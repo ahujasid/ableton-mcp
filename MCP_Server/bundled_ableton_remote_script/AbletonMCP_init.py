@@ -1889,13 +1889,22 @@ class AbletonMCP(ControlSurface):
             raise ValueError("Nonmonotonic dB display mapping")
         if wanted < samples[0] or wanted > samples[-1]:
             raise ValueError("Requested dB is outside parameter range")
-        for _ in range(40):
-            mid = (lo + hi) / 2.0
-            if read(mid) < wanted:
-                lo = mid
-            else:
-                hi = mid
-        return hi
+        def edge(limit, inclusive):
+            """Lowest value whose dB display is >= limit (inclusive) or > limit."""
+            low, high = lo, hi
+            for _ in range(40):
+                mid = (low + high) / 2.0
+                shown = read(mid)
+                if shown < limit or not inclusive and shown == limit:
+                    low = mid
+                else:
+                    high = mid
+            return high
+        # The lowest value showing the requested dB sits on a display rounding
+        # edge, and single-precision host storage can land it one step below.
+        # Use the middle of the run of values showing that dB instead.
+        start = edge(wanted, True)
+        return (start + edge(read(start), False)) / 2.0
 
     def _mixer_record(self, track, kind, index):
         mixer = track.mixer_device
