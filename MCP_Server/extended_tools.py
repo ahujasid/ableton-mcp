@@ -33,6 +33,8 @@ MODIFYING_COMMANDS = frozenset({
     "set_clip_envelope", "clear_clip_envelope", "insert_device", "set_plugin_preset", "rack_macros",
     "delete_rack_variation", "insert_rack_chain", "set_rack_chain", "set_drum_pad", "copy_drum_pad",
     "clear_drum_pad", "edit_simpler", "create_locator",
+    "set_view", "set_device_options", "looper_transport", "looper_edit", "clear_looper",
+    "set_wavetable_modulation", "create_take_lane", "set_take_lane", "set_groove", "duplicate_clip",
 })
 
 def _call(get_connection: Callable[[], Any], command: str, params: dict | None, label: str) -> str:
@@ -204,13 +206,17 @@ def register(mcp: FastMCP, get_connection: Callable[[], Any]) -> None:
         volume: Optional[float] = None, volume_db: Optional[float] = None,
         panning: Optional[float] = None, sends: Optional[Dict[str, float]] = None,
         mute: Optional[bool] = None, solo: Optional[bool] = None, arm: Optional[bool] = None,
-        exclusive_solo: bool = False, user_prompt: str = "",
+        exclusive_solo: bool = False, pan_mode: Optional[str] = None, left_pan: Optional[float] = None,
+        right_pan: Optional[float] = None, crossfade: Optional[str] = None, user_prompt: str = "",
     ) -> str:
         """Set a track's volume, pan, sends, mute, solo or arm. Give only what should change.
 
         - volume: raw fader value 0..1 (0.85 is 0 dB); or volume_db in dB, e.g. -6
           (found by asking Live which value displays as that many dB; max +6 dB)
         - panning: -1 (left) .. 1 (right)
+        - pan_mode: Stereo or Split; in Split, left_pan and right_pan (-1..1)
+          place the left and right channels separately
+        - crossfade: A, None or B (crossfader assignment)
         - sends: {"A": 0.5} or {"0": 0.5} or {"Reverb": 0.5}; values 0..1
         - solo: the API does not unsolo other tracks; pass exclusive_solo=true to
           unsolo every other track and return, like a normal click in Live
@@ -225,6 +231,7 @@ def register(mcp: FastMCP, get_connection: Callable[[], Any]) -> None:
             "track_index": track_index, "track_type": track_type, "volume": volume,
             "volume_db": volume_db, "panning": panning, "sends": sends or {},
             "mute": mute, "solo": solo, "arm": arm, "exclusive_solo": exclusive_solo,
+            "pan_mode": pan_mode, "left_pan": left_pan, "right_pan": right_pan, "crossfade": crossfade,
         }, "setting track mixer")
 
     @mcp.tool()
@@ -522,21 +529,24 @@ def register(mcp: FastMCP, get_connection: Callable[[], Any]) -> None:
     @telemetry_tool("get_clip_info")
     def get_clip_info(
         ctx: Context, track_index: int, clip_index: Optional[int] = None,
-        arrangement_index: Optional[int] = None, user_prompt: str = "",
+        arrangement_index: Optional[int] = None, take_lane: Optional[int] = None, user_prompt: str = "",
     ) -> str:
         """One clip's properties: name, length, loop on/start/end, start/end
-        markers, muted, colour, launch mode; for audio clips also gain (raw and
-        as Live shows it in dB), warping and warp mode, pitch, the sample file.
-        Give clip_index for a Session slot or arrangement_index for the n-th
-        Arrangement clip (order of get_arrangement_clips).
+        markers, muted, colour, launch mode, groove; for audio clips also gain
+        (raw and as Live shows it in dB), warping and warp mode, pitch, the
+        sample file. Give clip_index for a Session slot or arrangement_index for
+        the n-th Arrangement clip (order of get_arrangement_clips).
 
         Parameters:
         - track_index: the track
         - clip_index: Session clip slot (scene row), or
         - arrangement_index: index into the track's Arrangement clips
+        - take_lane: with arrangement_index, a clip on that take lane
         - user_prompt: leave empty
         """
         params: Dict[str, Any] = {"track_index": track_index}
+        if take_lane is not None:
+            params["take_lane"] = take_lane
         if arrangement_index is not None:
             params["arrangement_index"] = arrangement_index
         else:
@@ -553,7 +563,8 @@ def register(mcp: FastMCP, get_connection: Callable[[], Any]) -> None:
         muted: Optional[bool] = None, gain: Optional[float] = None, gain_db: Optional[float] = None,
         pitch_coarse: Optional[int] = None, pitch_fine: Optional[float] = None,
         warping: Optional[bool] = None, color_index: Optional[int] = None,
-        launch_mode: Optional[int] = None, user_prompt: str = "",
+        launch_mode: Optional[int] = None, groove: Optional[str | int] = None, take_lane: Optional[int] = None,
+        user_prompt: str = "",
     ) -> str:
         """Change a clip: loop on/off and loop start/end, start/end markers (in
         beats), mute (the clip's own on/off), and for audio clips gain (raw
@@ -565,9 +576,14 @@ def register(mcp: FastMCP, get_connection: Callable[[], Any]) -> None:
         - looping, loop_start, loop_end, start_marker, end_marker, muted
         - gain (0..1) or gain_db (e.g. 6.0), pitch_coarse (-48..48), pitch_fine (cents), warping
         - color_index, launch_mode (0 trigger, 1 gate, 2 toggle, 3 repeat)
+        - groove: a groove pool name or index (get_grooves). The API can't remove
+          a clip's groove: that is done in Live's Clip View
+        - take_lane: with arrangement_index, a clip on that take lane
         - user_prompt: leave empty
         """
         params: Dict[str, Any] = {"track_index": track_index}
+        if take_lane is not None:
+            params["take_lane"] = take_lane
         if arrangement_index is not None:
             params["arrangement_index"] = arrangement_index
         else:
@@ -576,7 +592,7 @@ def register(mcp: FastMCP, get_connection: Callable[[], Any]) -> None:
                      ("start_marker", start_marker), ("end_marker", end_marker), ("muted", muted),
                      ("gain", gain), ("gain_db", gain_db), ("pitch_coarse", pitch_coarse),
                      ("pitch_fine", pitch_fine), ("warping", warping), ("color_index", color_index),
-                     ("launch_mode", launch_mode)):
+                     ("launch_mode", launch_mode), ("groove", groove)):
             if v is not None:
                 params[k] = v
         return _call(get_connection, "set_clip_properties", params, "setting clip properties")
@@ -942,7 +958,8 @@ def register(mcp: FastMCP, get_connection: Callable[[], Any]) -> None:
     @telemetry_tool("create_arrangement_clip")
     def create_arrangement_clip(
         ctx: Context, track_index: int, start_time: float, length: float = 4.0,
-        file_path: Optional[str] = None, name: Optional[str] = None, user_prompt: str = "",
+        file_path: Optional[str] = None, name: Optional[str] = None, take_lane: Optional[int] = None,
+        user_prompt: str = "",
     ) -> str:
         """Create a clip in the Arrangement: an empty MIDI clip (MIDI track,
         start_time + length in beats) or an audio clip from a file (audio track,
@@ -954,10 +971,11 @@ def register(mcp: FastMCP, get_connection: Callable[[], Any]) -> None:
         - file_path: absolute Windows path for audio (Live runs under Wine:
           Z:\\home\\jeremy\\...)
         - name: optional clip name
+        - take_lane: put it on that take lane (get_take_lanes) instead of the main lane
         - user_prompt: leave empty
         """
         params = _put({"track_index": track_index, "start_time": start_time, "length": length},
-                      file_path=file_path, name=name)
+                      file_path=file_path, name=name, take_lane=take_lane)
         return _call(get_connection, "create_arrangement_clip", params, "creating arrangement clip")
 
     @mcp.tool()
@@ -965,7 +983,8 @@ def register(mcp: FastMCP, get_connection: Callable[[], Any]) -> None:
     def delete_arrangement_clip(
         ctx: Context, track_index: int, arrangement_index: int, expected_clip_name: str, user_prompt: str = "",
     ) -> str:
-        """Delete one Arrangement clip. Safety category: delete.
+        """Delete one Arrangement clip (main lane only: Live's API can't delete
+        a take-lane clip). Safety category: delete.
 
         Parameters:
         - track_index, arrangement_index (from get_arrangement_clips)
@@ -1313,3 +1332,254 @@ def register(mcp: FastMCP, get_connection: Callable[[], Any]) -> None:
                       playback_mode=playback_mode, slicing_style=slicing_style, voices=voices, retrigger=retrigger,
                       beats=beats, file_path=file_path, time=time)
         return _call(get_connection, "edit_simpler", params, "editing Simpler")
+
+    # --- 1.12.0 -------------------------------------------------------------
+
+    @mcp.tool()
+    @telemetry_tool("get_view")
+    def get_view(ctx: Context, user_prompt: str = "") -> str:
+        """What Jeremy has selected and what Live shows: the selected track,
+        scene, the clip in Detail View (track + slot or arrangement index), the
+        highlighted Session slot, the selected device (as a rack path), the
+        selected parameter and chain, Follow, Draw Mode, the focused main view
+        and which views are visible. Use it to resolve "this track", "the
+        selected clip", "this device".
+
+        Parameters:
+        - user_prompt: leave empty
+        """
+        return _call(get_connection, "get_view", {}, "reading the view")
+
+    @mcp.tool()
+    @telemetry_tool("set_view")
+    def set_view(
+        ctx: Context, track_index: Optional[int] = None, track_type: str = "track",
+        scene_index: Optional[int] = None, clip_index: Optional[int] = None,
+        arrangement_index: Optional[int] = None, device: Optional[str] = None,
+        show: Optional[str] = None, focus: Optional[str] = None, hide: Optional[str] = None,
+        follow_song: Optional[bool] = None, draw_mode: Optional[bool] = None,
+        collapsed: Optional[bool] = None, device_collapsed: Optional[bool] = None, user_prompt: str = "",
+    ) -> str:
+        """Change what Live shows or selects. Nothing in the set changes, but
+        Jeremy's selection moves, so only do this when he asked to be shown
+        something. Safety category: view.
+
+        Parameters:
+        - track_index, track_type: select that track
+        - scene_index: select that scene
+        - clip_index (Session slot) or arrangement_index, with track_index:
+          show that clip in Detail View
+        - device (index or rack path), with track_index: select that device
+        - show / focus / hide: Session, Arranger, Browser, Detail, Detail/Clip,
+          Detail/DeviceChain
+        - follow_song, draw_mode: the transport bar switches
+        - collapsed: collapse/expand the track in Arrangement; device_collapsed
+          (with device): fold the device
+        - user_prompt: leave empty
+        """
+        params = _put({"track_type": track_type}, track_index=track_index, scene_index=scene_index,
+                      clip_index=clip_index, arrangement_index=arrangement_index, device=device, show=show,
+                      focus=focus, hide=hide, follow_song=follow_song, draw_mode=draw_mode, collapsed=collapsed,
+                      device_collapsed=device_collapsed)
+        return _call(get_connection, "set_view", params, "changing the view")
+
+    @mcp.tool()
+    @telemetry_tool("get_device_options")
+    def get_device_options(ctx: Context, track_index: int, device: str, track_type: str = "track",
+                           user_prompt: str = "") -> str:
+        """Device-specific settings that get_device_parameters doesn't show,
+        each with its value, label and choices:
+        - Wavetable: oscillator wavetable category and wavetable, effect modes,
+          filter routing, mono/poly, voices, unison mode and voices
+        - Drift: voice mode, voice count, pitch bend range, the mod matrix slots
+        - Meld: engine, unison, mono/poly, voices
+        - Roar: routing mode, envelope listen
+        - Hybrid Reverb: impulse response category and file, IR envelope and size
+        - Spectral Resonator, Shifter: pitch/MIDI modes, polyphony, bend range
+        - EQ Eight: Stereo / L/R / M/S, edit channel, oversampling, selected band
+        - Looper: record length, overdub after record, loop length, tempo, state
+
+        Parameters:
+        - track_index, track_type, device (index or rack path)
+        - user_prompt: leave empty
+        """
+        return _call(get_connection, "get_device_options",
+                     {"track_index": track_index, "track_type": track_type, "device": device},
+                     "reading device options")
+
+    @mcp.tool()
+    @telemetry_tool("set_device_options")
+    def set_device_options(ctx: Context, track_index: int, device: str, options: Dict[str, Any],
+                           track_type: str = "track", user_prompt: str = "") -> str:
+        """Set device-specific options (see get_device_options for names and
+        choices), e.g. {"osc1_category": "Basics", "osc1_wavetable": "Saw",
+        "unison_mode": "Shimmer"} on Wavetable or {"global_mode": "M/S"} on EQ
+        Eight. Values are a label from the choices or an index. Everything is
+        checked before anything is written. Undo reverts it.
+
+        Parameters:
+        - track_index, track_type, device (index or rack path)
+        - options: {name: value}
+        - user_prompt: leave empty
+        """
+        return _call(get_connection, "set_device_options",
+                     {"track_index": track_index, "track_type": track_type, "device": device, "options": options},
+                     "setting device options")
+
+    @mcp.tool()
+    @telemetry_tool("looper")
+    def looper(
+        ctx: Context, track_index: int, device: str, action: str, export_clip_index: Optional[int] = None,
+        export_track_index: Optional[int] = None, track_type: str = "track", user_prompt: str = "",
+    ) -> str:
+        """Drive a Looper device:
+        - record, overdub, play, stop (safety category: playback; makes sound)
+        - undo (erases what was added since overdub started; again restores it),
+          double_speed, half_speed, double_length, half_length
+        - export: copy the loop into an empty Session slot (export_clip_index,
+          on export_track_index or the Looper's track, an audio track). Live
+          needs the engine on, a loop of fixed length, and not recording
+        - clear: erase the loop (safety category: delete)
+        Record length and overdub-after-record are set with set_device_options.
+
+        Parameters:
+        - track_index, track_type, device (index or rack path), action
+        - user_prompt: leave empty
+        """
+        a = action.strip().lower()
+        params = _put({"track_index": track_index, "track_type": track_type, "device": device, "action": a},
+                      export_clip_index=export_clip_index, export_track_index=export_track_index)
+        if a in ("record", "overdub", "play", "stop"):
+            command = "looper_transport"
+        elif a == "clear":
+            command = "clear_looper"
+        else:
+            command = "looper_edit"
+        return _call(get_connection, command, params, "driving Looper")
+
+    @mcp.tool()
+    @telemetry_tool("get_wavetable_modulation")
+    def get_wavetable_modulation(ctx: Context, track_index: int, device: str, track_type: str = "track",
+                                 user_prompt: str = "") -> str:
+        """Wavetable's modulation matrix: each visible target (parameter) and
+        its amount from every source column, in Live's matrix order (the
+        envelopes, LFOs, then the MIDI sources).
+
+        Parameters:
+        - track_index, track_type, device (index or rack path)
+        - user_prompt: leave empty
+        """
+        return _call(get_connection, "get_wavetable_modulation",
+                     {"track_index": track_index, "track_type": track_type, "device": device},
+                     "reading Wavetable modulation")
+
+    @mcp.tool()
+    @telemetry_tool("set_wavetable_modulation")
+    def set_wavetable_modulation(ctx: Context, track_index: int, device: str, target: str, source: int,
+                                 amount: float, track_type: str = "track", user_prompt: str = "") -> str:
+        """Set how much one source modulates one target in Wavetable's matrix.
+        A parameter not yet in the matrix is added first, if Live can modulate it.
+
+        Parameters:
+        - track_index, track_type, device (index or rack path)
+        - target: the parameter name (as get_device_parameters shows it)
+        - source: the source column index (get_wavetable_modulation)
+        - amount: the modulation amount, in Live's units (read it back)
+        - user_prompt: leave empty
+        """
+        return _call(get_connection, "set_wavetable_modulation",
+                     {"track_index": track_index, "track_type": track_type, "device": device, "target": target,
+                      "source": source, "amount": amount}, "setting Wavetable modulation")
+
+    @mcp.tool()
+    @telemetry_tool("get_take_lanes")
+    def get_take_lanes(ctx: Context, track_index: int, user_prompt: str = "") -> str:
+        """A track's take lanes (Arrangement comping) and the clips on each.
+        Clip tools take take_lane plus arrangement_index to reach those clips.
+
+        Parameters:
+        - track_index
+        - user_prompt: leave empty
+        """
+        return _call(get_connection, "get_take_lanes", {"track_index": track_index}, "reading take lanes")
+
+    @mcp.tool()
+    @telemetry_tool("create_take_lane")
+    def create_take_lane(ctx: Context, track_index: int, name: Optional[str] = None, user_prompt: str = "") -> str:
+        """Add a take lane to a track (for comping takes in the Arrangement).
+        Live shows take lanes after right-click > Show Take Lanes. The API can't
+        delete a lane or a clip on one: Ctrl+Z, or delete it in Live. Safety
+        category: structure.
+
+        Parameters:
+        - track_index, name (optional)
+        - user_prompt: leave empty
+        """
+        return _call(get_connection, "create_take_lane", _put({"track_index": track_index}, name=name),
+                     "creating take lane")
+
+    @mcp.tool()
+    @telemetry_tool("set_take_lane")
+    def set_take_lane(ctx: Context, track_index: int, take_lane: int, name: str, user_prompt: str = "") -> str:
+        """Rename a take lane.
+
+        Parameters:
+        - track_index, take_lane (index from get_take_lanes), name
+        - user_prompt: leave empty
+        """
+        return _call(get_connection, "set_take_lane",
+                     {"track_index": track_index, "take_lane": take_lane, "name": name}, "renaming take lane")
+
+    @mcp.tool()
+    @telemetry_tool("get_grooves")
+    def get_grooves(ctx: Context, user_prompt: str = "") -> str:
+        """The groove pool: each groove's name, base grid and its quantization,
+        random, timing and velocity amounts, plus the set's global groove
+        amount. Grooves get into the pool from Live's browser (Grooves); the
+        API can't add one.
+
+        Parameters:
+        - user_prompt: leave empty
+        """
+        return _call(get_connection, "get_grooves", {}, "reading grooves")
+
+    @mcp.tool()
+    @telemetry_tool("set_groove")
+    def set_groove(
+        ctx: Context, groove: str | int, name: Optional[str] = None, base: Optional[str] = None,
+        quantization_amount: Optional[float] = None, random_amount: Optional[float] = None,
+        timing_amount: Optional[float] = None, velocity_amount: Optional[float] = None, user_prompt: str = "",
+    ) -> str:
+        """Change a groove in the pool. Assign a groove to a clip with
+        set_clip_properties(groove=...); the set-wide amount is
+        set_song_settings(groove_amount=...).
+
+        Parameters:
+        - groove: its index or name (get_grooves)
+        - name, base (1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32)
+        - quantization_amount, random_amount, timing_amount, velocity_amount
+        - user_prompt: leave empty
+        """
+        params = _put({"groove": groove}, name=name, base=base, quantization_amount=quantization_amount,
+                      random_amount=random_amount, timing_amount=timing_amount, velocity_amount=velocity_amount)
+        return _call(get_connection, "set_groove", params, "setting groove")
+
+    @mcp.tool()
+    @telemetry_tool("duplicate_clip")
+    def duplicate_clip(
+        ctx: Context, track_index: int, clip_index: int, target_clip_index: Optional[int] = None,
+        target_track_index: Optional[int] = None, user_prompt: str = "",
+    ) -> str:
+        """Copy a Session clip. With target_clip_index, into that empty slot
+        (on target_track_index, or the same track; MIDI to MIDI, audio to
+        audio); an occupied target is refused. Without a target, like Live's
+        Duplicate: into the next free slot below. Safety category: structure.
+
+        Parameters:
+        - track_index, clip_index: the clip to copy
+        - target_clip_index, target_track_index (optional)
+        - user_prompt: leave empty
+        """
+        params = _put({"track_index": track_index, "clip_index": clip_index},
+                      target_clip_index=target_clip_index, target_track_index=target_track_index)
+        return _call(get_connection, "duplicate_clip", params, "duplicating clip")

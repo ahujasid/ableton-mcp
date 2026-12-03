@@ -65,13 +65,20 @@ EXTENDED_TOOLS = [
     "get_clip_envelope", "set_clip_envelope", "clear_clip_envelope", "insert_device", "set_plugin_preset",
     "get_rack", "rack_macros", "delete_rack_variation", "insert_rack_chain", "set_rack_chain", "set_drum_pad",
     "copy_drum_pad", "clear_drum_pad", "get_simpler", "edit_simpler",
+    "get_view", "set_view", "get_device_options", "set_device_options", "looper", "get_wavetable_modulation",
+    "set_wavetable_modulation", "get_take_lanes", "create_take_lane", "set_take_lane", "get_grooves", "set_groove",
+    "duplicate_clip",
 ]
 
 
 def test_every_remote_command_has_a_tool():
     from live_fakes import load_script_module
     # create_locator replaces an upstream command; upstream's tool sends it.
-    assert set(load_script_module().EXTENDED_COMMANDS) - {"create_locator"} == set(EXTENDED_TOOLS)
+    # The looper tool sends looper_transport, looper_edit or clear_looper, so
+    # each Looper action falls under its own safety category.
+    looper = {"looper_transport", "looper_edit", "clear_looper"}
+    assert set(load_script_module().EXTENDED_COMMANDS) - {"create_locator"} - looper | {"looper"} \
+        == set(EXTENDED_TOOLS)
 
 
 @pytest.mark.parametrize("tool", EXTENDED_TOOLS)

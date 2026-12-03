@@ -35,7 +35,7 @@ MAX_REQUEST_BYTES = 16 * 1024 * 1024
 
 # Bumped whenever the TCP command surface changes; the MCP server compares
 # this to EXPECTED_REMOTE_SCRIPT_VERSION.
-SCRIPT_VERSION = "1.11.0"
+SCRIPT_VERSION = "1.12.0"
 PROTOCOL_VERSION = 1
 
 SCRIPT_CAPABILITIES = [
@@ -133,6 +133,23 @@ EXTENDED_COMMANDS = {
     "clear_drum_pad": ("_cmd_clear_drum_pad", True),
     "get_simpler": ("_cmd_get_simpler", False),
     "edit_simpler": ("_cmd_edit_simpler", True),
+    # Selection and views, device options, Looper, Wavetable modulation, take
+    # lanes, grooves, clip duplication (1.12.0)
+    "get_view": ("_cmd_get_view", False),
+    "set_view": ("_cmd_set_view", True),
+    "get_device_options": ("_cmd_get_device_options", False),
+    "set_device_options": ("_cmd_set_device_options", True),
+    "looper_transport": ("_cmd_looper_transport", True),
+    "looper_edit": ("_cmd_looper_edit", True),
+    "clear_looper": ("_cmd_clear_looper", True),
+    "get_wavetable_modulation": ("_cmd_get_wavetable_modulation", False),
+    "set_wavetable_modulation": ("_cmd_set_wavetable_modulation", True),
+    "get_take_lanes": ("_cmd_get_take_lanes", False),
+    "create_take_lane": ("_cmd_create_take_lane", True),
+    "set_take_lane": ("_cmd_set_take_lane", True),
+    "get_grooves": ("_cmd_get_grooves", False),
+    "set_groove": ("_cmd_set_groove", True),
+    "duplicate_clip": ("_cmd_duplicate_clip", True),
 }
 
 class Later(object):
@@ -147,6 +164,100 @@ SIMPLER_MODES = ["Classic", "One-Shot", "Slicing"]
 SLICING_STYLES = ["Transient", "Beat", "Region", "Manual"]
 
 NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+
+# Application.View.available_main_views
+MAIN_VIEWS = ["Session", "Arranger", "Browser", "Detail", "Detail/Clip", "Detail/DeviceChain"]
+# Groove.base
+GROOVE_BASES = ["1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32"]
+PAN_MODES = ["Stereo", "Split"]
+CROSSFADE_ASSIGN = ["A", "None", "B"]
+LOOPER_TRANSPORT = ("record", "overdub", "play", "stop")
+LOOPER_EDITS = ("undo", "double_speed", "half_speed", "double_length", "half_length", "export")
+
+# Device-specific options the generic parameter list doesn't show. Each entry:
+# (device kind, attribute only that device class has, [options]); an option is
+# (name, attribute, kind, extra, depends_on). kind: "list" = index into the
+# StringVector attribute named by extra; "enum" = index into the labels in
+# extra; "int"/"float" = number, extra = (lo, hi) or None; "bool"; "ro" =
+# read-only number. depends_on names an option whose change rebuilds this
+# option's list (a wavetable list follows its category). A dotted attribute
+# lives on the device's view.
+DEVICE_OPTIONS = [
+    ("Wavetable", "oscillator_wavetable_categories", [
+        ("osc1_category", "oscillator_1_wavetable_category", "list", "oscillator_wavetable_categories", None),
+        ("osc1_wavetable", "oscillator_1_wavetable_index", "list", "oscillator_1_wavetables", "osc1_category"),
+        ("osc2_category", "oscillator_2_wavetable_category", "list", "oscillator_wavetable_categories", None),
+        ("osc2_wavetable", "oscillator_2_wavetable_index", "list", "oscillator_2_wavetables", "osc2_category"),
+        ("osc1_effect_mode", "oscillator_1_effect_mode", "int", None, None),
+        ("osc2_effect_mode", "oscillator_2_effect_mode", "int", None, None),
+        ("filter_routing", "filter_routing", "enum", ["Serial", "Parallel", "Split"], None),
+        ("mono_poly", "mono_poly", "enum", ["Mono", "Poly"], None),
+        ("poly_voices", "poly_voices", "int", None, None),
+        ("unison_mode", "unison_mode", "enum", ["None", "Classic", "Shimmer", "Noise", "Phase Sync",
+                                                "Position Spread", "Random Note"], None),
+        ("unison_voices", "unison_voice_count", "int", None, None),
+    ]),
+    ("Drift", "voice_mode_list", [
+        ("voice_mode", "voice_mode_index", "list", "voice_mode_list", None),
+        ("voice_count", "voice_count_index", "list", "voice_count_list", None),
+        ("pitch_bend_range", "pitch_bend_range", "int", (0, 48), None),
+        ("mod_filter_source_1", "mod_matrix_filter_source_1_index", "list", "mod_matrix_filter_source_1_list", None),
+        ("mod_filter_source_2", "mod_matrix_filter_source_2_index", "list", "mod_matrix_filter_source_2_list", None),
+        ("mod_pitch_source_1", "mod_matrix_pitch_source_1_index", "list", "mod_matrix_pitch_source_1_list", None),
+        ("mod_pitch_source_2", "mod_matrix_pitch_source_2_index", "list", "mod_matrix_pitch_source_2_list", None),
+        ("mod_shape_source", "mod_matrix_shape_source_index", "list", "mod_matrix_shape_source_list", None),
+        ("mod_lfo_source", "mod_matrix_lfo_source_index", "list", "mod_matrix_lfo_source_list", None),
+        ("mod_source_1", "mod_matrix_source_1_index", "list", "mod_matrix_source_1_list", None),
+        ("mod_target_1", "mod_matrix_target_1_index", "list", "mod_matrix_target_1_list", None),
+        ("mod_source_2", "mod_matrix_source_2_index", "list", "mod_matrix_source_2_list", None),
+        ("mod_target_2", "mod_matrix_target_2_index", "list", "mod_matrix_target_2_list", None),
+        ("mod_source_3", "mod_matrix_source_3_index", "list", "mod_matrix_source_3_list", None),
+        ("mod_target_3", "mod_matrix_target_3_index", "list", "mod_matrix_target_3_list", None),
+    ]),
+    ("Meld", "selected_engine", [
+        ("selected_engine", "selected_engine", "enum", ["A", "B"], None),
+        ("unison_voices", "unison_voices", "enum", ["Off", "2", "3", "4"], None),
+        ("mono_poly", "mono_poly", "enum", ["Mono", "Poly"], None),
+        ("poly_voices", "poly_voices", "enum", ["2", "3", "4", "5", "6", "8", "12"], None),
+    ]),
+    ("Roar", "routing_mode_list", [
+        ("routing_mode", "routing_mode_index", "list", "routing_mode_list", None),
+        ("env_listen", "env_listen", "bool", None, None),
+    ]),
+    ("Hybrid Reverb", "ir_category_list", [
+        ("ir_category", "ir_category_index", "list", "ir_category_list", None),
+        ("ir_file", "ir_file_index", "list", "ir_file_list", "ir_category"),
+        ("ir_attack_time", "ir_attack_time", "float", None, None),
+        ("ir_decay_time", "ir_decay_time", "float", None, None),
+        ("ir_size", "ir_size_factor", "float", (0.0, 1.0), None),
+        ("ir_time_shaping", "ir_time_shaping_on", "bool", None, None),
+    ]),
+    ("Spectral Resonator", "frequency_dial_mode", [
+        ("frequency_dial_mode", "frequency_dial_mode", "enum", ["Hertz", "MIDI"], None),
+        ("midi_gate", "midi_gate", "enum", ["Off", "On"], None),
+        ("mod_mode", "mod_mode", "enum", ["None", "Chorus", "Wander", "Granular"], None),
+        ("mono_poly", "mono_poly", "enum", ["Mono", "Poly"], None),
+        ("pitch_mode", "pitch_mode", "enum", ["Internal", "MIDI"], None),
+        ("pitch_bend_range", "pitch_bend_range", "int", (0, 48), None),
+        ("polyphony", "polyphony", "enum", ["2", "4", "8", "16"], None),
+    ]),
+    ("Shifter", "pitch_mode_index", [
+        ("pitch_mode", "pitch_mode_index", "enum", ["Internal", "MIDI"], None),
+        ("pitch_bend_range", "pitch_bend_range", "int", (0, 48), None),
+    ]),
+    ("EQ Eight", "oversample", [
+        ("global_mode", "global_mode", "enum", ["Stereo", "L/R", "M/S"], None),
+        ("edit_mode", "edit_mode", "int", (0, 1), None),
+        ("oversample", "oversample", "bool", None, None),
+        ("selected_band", "view.selected_band", "int", (0, 7), None),
+    ]),
+    ("Looper", "record_length_list", [
+        ("record_length", "record_length_index", "list", "record_length_list", None),
+        ("overdub_after_record", "overdub_after_record", "bool", None, None),
+        ("loop_length", "loop_length", "ro", None, None),
+        ("tempo", "tempo", "ro", None, None),
+    ]),
+]
 # Song.clip_trigger_quantization
 CLIP_QUANTIZATION = ["None", "8 Bars", "4 Bars", "2 Bars", "1 Bar", "1/2", "1/2T", "1/4", "1/4T", "1/8",
                      "1/8T", "1/16", "1/16T", "1/32"]
@@ -2598,6 +2709,20 @@ class AbletonMCP(ControlSurface):
             self._read(st, "back_to_arranger", lambda: bool(track.back_to_arranger))
         self._read(st, "volume", lambda: self._param_state(track.mixer_device.volume))
         self._read(st, "panning", lambda: self._param_state(track.mixer_device.panning))
+        self._read(st, "pan_mode", lambda: PAN_MODES[int(track.mixer_device.panning_mode)])
+        if st.get("pan_mode") == "Split":
+            self._read(st, "left_pan", lambda: self._param_state(track.mixer_device.left_split_stereo))
+            self._read(st, "right_pan", lambda: self._param_state(track.mixer_device.right_split_stereo))
+        if track_type == "master":
+            self._read(st, "crossfader", lambda: self._param_state(track.mixer_device.crossfader))
+            self._read(st, "cue_volume", lambda: self._param_state(track.mixer_device.cue_volume))
+        else:
+            self._read(st, "crossfade", lambda: CROSSFADE_ASSIGN[int(track.mixer_device.crossfade_assign)])
+        # Live's own CPU estimate for this track (0..1), handy when Wine crackles.
+        self._read(st, "performance_impact", lambda: float(track.performance_impact))
+        if track_type == "track":
+            self._read(st, "playing_slot_index", lambda: int(track.playing_slot_index))
+            self._read(st, "fired_slot_index", lambda: int(track.fired_slot_index))
         if track_type != "master":
             returns = list(self._song.return_tracks)
 
@@ -2774,7 +2899,8 @@ class AbletonMCP(ControlSurface):
         return i
 
     def _cmd_set_track_mixer(self, params):
-        """Set any of volume / volume_db, panning, sends, mute, solo, arm."""
+        """Set any of volume / volume_db, panning, pan_mode (Stereo/Split), left_pan/right_pan,
+        crossfade (A/None/B), sends, mute, solo, arm."""
         track, track_type, index = self._resolve_track(params)
         before = self._track_state(track, track_type, index, include_routing=False)
         mixer = track.mixer_device
@@ -2790,6 +2916,17 @@ class AbletonMCP(ControlSurface):
             writes.append(("volume", mixer.volume, self._value_for_db(mixer.volume, float(params["volume_db"]))))
         if params.get("panning") is not None:
             writes.append(("panning", mixer.panning, float(params["panning"])))
+        for key, attr in (("left_pan", "left_split_stereo"), ("right_pan", "right_split_stereo")):
+            if params.get(key) is not None:
+                writes.append((key, getattr(mixer, attr), float(params[key])))
+        modes = []
+        if params.get("pan_mode") is not None:
+            modes.append(("panning_mode", self._choice_index(params["pan_mode"], PAN_MODES, "pan_mode")))
+        if params.get("crossfade") is not None:
+            if track_type == "master":
+                raise ValueError("The master track has no crossfade assignment")
+            modes.append(("crossfade_assign", self._choice_index(params["crossfade"], CROSSFADE_ASSIGN,
+                                                                 "crossfade")))
         sends = params.get("sends") or {}
         if sends and track_type == "master":
             raise ValueError("The master track has no sends")
@@ -2807,6 +2944,9 @@ class AbletonMCP(ControlSurface):
             if k == "arm" and (track_type != "track" or not track.can_be_armed):
                 raise ValueError("Track %r cannot be armed" % track.name)
 
+        for key, value in modes:
+            setattr(mixer, key, value)
+            changed.append(key)
         for label, param, value in writes:
             self._set_param(param, value, label)
             changed.append(label)
@@ -2822,7 +2962,8 @@ class AbletonMCP(ControlSurface):
         elif params.get("solo"):
             notes.append("solo set without unsoloing other tracks (pass exclusive_solo to do that)")
         if not changed:
-            raise ValueError("Nothing to set: give volume, volume_db, panning, sends, mute, solo or arm")
+            raise ValueError("Nothing to set: give volume, volume_db, panning, pan_mode, left_pan, right_pan, "
+                             "crossfade, sends, mute, solo or arm")
         return Later(lambda: {"changed": changed, "notes": notes, "before": before,
                               "after": self._track_state(track, track_type, index, include_routing=False)})
 
@@ -3323,11 +3464,17 @@ class AbletonMCP(ControlSurface):
         if track_type != "track":
             raise ValueError("Clips live on regular tracks")
         if params.get("arrangement_index") is not None:
-            clips = list(track.arrangement_clips)
+            if params.get("take_lane") is not None:
+                lane_i = int(params["take_lane"])
+                clips = list(self._take_lane(track, lane_i).arrangement_clips)
+                where = "take lane %d clip %%d" % lane_i
+            else:
+                clips = list(track.arrangement_clips)
+                where = "arrangement %d"
             i = int(params["arrangement_index"])
             if i < 0 or i >= len(clips):
                 raise IndexError("arrangement clip %d out of range (%d clips)" % (i, len(clips)))
-            return track, tindex, clips[i], "arrangement %d" % i
+            return track, tindex, clips[i], where % i
         slots = list(track.clip_slots)
         i = int(params.get("clip_index", 0))
         if i < 0 or i >= len(slots):
@@ -3361,6 +3508,7 @@ class AbletonMCP(ControlSurface):
             if st.get("warp_mode") is not None:
                 st["warp_mode_name"] = WARP_MODES.get(st["warp_mode"], str(st["warp_mode"]))
         self._read(st, "has_envelopes", lambda: bool(clip.has_envelopes))
+        self._read(st, "groove", lambda: clip.groove.name if getattr(clip, "has_groove", False) else None)
         return st
 
     def _cmd_get_clip_info(self, params):
@@ -3398,6 +3546,14 @@ class AbletonMCP(ControlSurface):
             writes.append(("gain", self._clip_gain_for_db(clip, float(params["gain_db"]))))
         if params.get("pitch_coarse") is not None and not -48 <= int(params["pitch_coarse"]) <= 48:
             raise ValueError("pitch_coarse must be -48..48 semitones")
+        if params.get("groove") is not None:
+            g = str(params["groove"]).strip()
+            if g.lower() in ("", "none"):
+                # Measured 2026-12-02 (Live 12.4.16): the setter takes only a
+                # Groove; None fails Boost's C++ signature check.
+                raise ValueError("Live's API can't remove a clip's groove: set Groove to None in the clip's "
+                                 "Clip View in Live")
+            writes.append(("groove", self._find_groove(g)[1]))
         if not writes:
             raise ValueError("Nothing to set")
         # Live refuses loop_start >= loop_end; order the two writes so the
@@ -3639,15 +3795,19 @@ class AbletonMCP(ControlSurface):
 
     @staticmethod
     def _choice_index(value, choices, what):
+        """Index of value in choices: a label first (Meld's voices and Spectral
+        Resonator's polyphony have numeric labels such as "4"; Looper's have
+        leading spaces), else an index."""
+        if not isinstance(value, int):
+            want = str(value).strip().lower()
+            for i, c in enumerate(choices):
+                if str(c).strip().lower() == want:
+                    return i
         if isinstance(value, int) or str(value).strip().isdigit():
             i = int(value)
             if 0 <= i < len(choices):
                 return i
-        else:
-            for i, c in enumerate(choices):
-                if c.lower() == str(value).strip().lower():
-                    return i
-        raise ValueError("%s %r: choose one of %s" % (what, value, ", ".join(choices)))
+        raise ValueError("%s %r: choose one of %s" % (what, value, ", ".join(str(c).strip() for c in choices)))
 
     def _cmd_jump_to_cue(self, params):
         """Move the playhead to a locator, by index (time order) or name."""
@@ -3863,11 +4023,14 @@ class AbletonMCP(ControlSurface):
         start = float(params.get("start_time", 0.0))
         if start < 0:
             raise ValueError("start_time must be >= 0 beats")
-        before = len(list(track.arrangement_clips))
+        lane_i = params.get("take_lane")
+        # A take lane has the same create_*_clip calls as its track.
+        owner = self._take_lane(track, lane_i) if lane_i is not None else track
+        before = len(list(owner.arrangement_clips))
         if params.get("file_path"):
             if not track.has_audio_input:
                 raise ValueError("%r is a MIDI track; audio clips need an audio track" % track.name)
-            made = track.create_audio_clip(str(params["file_path"]), start)
+            made = owner.create_audio_clip(str(params["file_path"]), start)
             kind = "audio"
         else:
             if not track.has_midi_input:
@@ -3876,21 +4039,24 @@ class AbletonMCP(ControlSurface):
             length = float(params.get("length", 4.0))
             if length <= 0:
                 raise ValueError("length must be > 0 beats")
-            made = track.create_midi_clip(start, length)
+            made = owner.create_midi_clip(start, length)
             kind = "midi"
         name = params.get("name")
         if made is not None and name:
             made.name = str(name)
 
         def report():
-            clips = list(track.arrangement_clips)
+            clips = list(owner.arrangement_clips)
             if made is None and len(clips) <= before:
                 raise RuntimeError("Live did not create the clip (check the file path and that the spot is free)")
             index = min(range(len(clips)), key=lambda i: abs(float(clips[i].start_time) - start))
             if made is None and name:
                 clips[index].name = str(name)
-            return dict(self._clip_state(clips[index]), track=track.name, track_index=tindex, kind=kind,
-                        arrangement_index=index)
+            out = dict(self._clip_state(clips[index]), track=track.name, track_index=tindex, kind=kind,
+                       arrangement_index=index)
+            if lane_i is not None:
+                out["take_lane"] = int(lane_i)
+            return out
         return Later(report)
 
     def _cmd_delete_arrangement_clip(self, params):
@@ -3900,14 +4066,26 @@ class AbletonMCP(ControlSurface):
             raise ValueError("Give arrangement_index (get_arrangement_clips lists them)")
         if params.get("expected_clip_name") is None:
             raise ValueError("Give expected_clip_name: the clip's current name, as a guard against a stale index")
+        if params.get("take_lane") is not None:
+            # Measured 2026-12-02 (Live 12.4.16): Track.delete_clip on a take
+            # lane clip returns without error and deletes nothing.
+            raise ValueError("Live's API can't delete a clip on a take lane: delete it in Live, or Ctrl+Z "
+                             "right after creating it")
         track, tindex, clip, where = self._resolve_clip(params)
         if str(params["expected_clip_name"]) != clip.name:
             raise ValueError("expected_clip_name %r does not match %s, which is %r"
                              % (params["expected_clip_name"], where, clip.name))
         st = self._clip_state(clip)
+        before = len(list(track.arrangement_clips))
         track.delete_clip(clip)
-        return Later(lambda: {"track": track.name, "deleted": st.get("name"), "start_time": st.get("start_time"),
-                              "remaining": len(list(track.arrangement_clips))})
+
+        def report():
+            remaining = len(list(track.arrangement_clips))
+            if remaining >= before:
+                raise RuntimeError("Live did not delete %s (%r)" % (where, st.get("name")))
+            return {"track": track.name, "deleted": st.get("name"), "start_time": st.get("start_time"),
+                    "remaining": remaining}
+        return Later(report)
 
     def _cmd_edit_notes(self, params):
         """Note edits Live does in one step: quantize_pitch, duplicate_region,
@@ -4602,6 +4780,617 @@ class AbletonMCP(ControlSurface):
             raise ValueError("action must be set, crop, reverse, warp_as, warp_double, warp_half, replace_sample, "
                              "insert_slice, remove_slice, clear_slices or reset_slices")
         return Later(lambda: dict(self._simpler_state(dev), track=track.name, device=path, action=action))
+
+    # ---- 1.12.0: selection and views --------------------------------------
+
+    @staticmethod
+    def _same(a, b):
+        """Live hands out a new wrapper per read, so `is` never matches. Compare
+        the underlying object pointer when Live exposes it, else equality."""
+        if a is None or b is None:
+            return False
+        pa, pb = getattr(a, "_live_ptr", None), getattr(b, "_live_ptr", None)
+        if pa is not None and pb is not None:
+            return pa == pb
+        return a == b
+
+    def _locate_track(self, track):
+        if track is None:
+            return None
+        for t, tt, i in self._all_tracks():
+            if self._same(t, track):
+                return {"track_type": tt, "index": i, "name": t.name}
+        return {"name": getattr(track, "name", None)}
+
+    def _device_path(self, container, device, prefix=""):
+        """The rack path ("0/1/2") of device inside a track or chain, or None."""
+        for i, d in enumerate(container.devices):
+            p = prefix + str(i)
+            if self._same(d, device):
+                return p
+            try:
+                chains = list(getattr(d, "chains", []) or [])
+            except Exception:
+                chains = []
+            for ci, ch in enumerate(chains):
+                found = self._device_path(ch, device, "%s/%d/" % (p, ci))
+                if found:
+                    return found
+        return None
+
+    def _locate_clip(self, clip):
+        if clip is None:
+            return None
+        out = {"name": clip.name}
+        is_arr = bool(getattr(clip, "is_arrangement_clip", False))
+        parent = getattr(clip, "canonical_parent", None)
+        track = parent if is_arr else getattr(parent, "canonical_parent", None)
+        loc = self._locate_track(track)
+        if loc:
+            out["track"] = loc
+        if loc and loc.get("track_type") == "track":
+            t = self._song.tracks[loc["index"]]
+            if is_arr:
+                for i, c in enumerate(t.arrangement_clips):
+                    if self._same(c, clip):
+                        out["arrangement_index"] = i
+                        break
+                else:
+                    for li, lane in enumerate(getattr(t, "take_lanes", []) or []):
+                        for i, c in enumerate(lane.arrangement_clips):
+                            if self._same(c, clip):
+                                out["take_lane"], out["arrangement_index"] = li, i
+            else:
+                for i, s in enumerate(t.clip_slots):
+                    if self._same(s, parent):
+                        out["clip_index"] = i
+                        break
+        return out
+
+    def _locate_slot(self, slot):
+        if slot is None:
+            return None
+        loc = self._locate_track(getattr(slot, "canonical_parent", None))
+        out = {"track": loc, "has_clip": bool(slot.has_clip)}
+        if loc and loc.get("track_type") == "track":
+            for i, s in enumerate(self._song.tracks[loc["index"]].clip_slots):
+                if self._same(s, slot):
+                    out["clip_index"] = i
+        return out
+
+    def _view_state(self):
+        v = self._song.view
+        st = {}
+        sel = getattr(v, "selected_track", None)
+        self._read(st, "selected_track", lambda: self._locate_track(sel))
+
+        def scene():
+            s = v.selected_scene
+            for i, x in enumerate(self._song.scenes):
+                if self._same(x, s):
+                    return {"index": i, "name": x.name}
+            return None
+        self._read(st, "selected_scene", scene)
+        self._read(st, "detail_clip", lambda: self._locate_clip(v.detail_clip))
+        self._read(st, "highlighted_clip_slot", lambda: self._locate_slot(v.highlighted_clip_slot))
+
+        def device():
+            d = sel.view.selected_device if sel is not None else None
+            if d is None:
+                return None
+            return {"name": d.name, "device": self._device_path(sel, d)}
+        self._read(st, "selected_device", device)
+
+        def parameter():
+            p = v.selected_parameter
+            if p is None:
+                return None
+            return {"name": p.name, "device": getattr(p.canonical_parent, "name", None), "display": str(p)}
+        self._read(st, "selected_parameter", parameter)
+        self._read(st, "selected_chain", lambda: v.selected_chain.name if v.selected_chain is not None else None)
+        self._read(st, "follow_song", lambda: bool(v.follow_song))
+        self._read(st, "draw_mode", lambda: bool(v.draw_mode))
+        if sel is not None:
+            self._read(st, "selected_track_collapsed", lambda: bool(sel.view.is_collapsed))
+        app_view = self.application().view
+        self._read(st, "focused_view", lambda: str(app_view.focused_document_view))
+        self._read(st, "visible_views", lambda: [n for n in MAIN_VIEWS if app_view.is_view_visible(n)])
+        self._read(st, "hot_swap", lambda: bool(app_view.browse_mode))
+        return st
+
+    def _cmd_get_view(self, params):
+        """What Live shows and has selected: track, scene, clip in Detail View,
+        highlighted slot, device, parameter, chain; Follow and Draw Mode; which
+        main views are visible."""
+        return self._view_state()
+
+    def _cmd_set_view(self, params):
+        """Select a track, scene, clip or device, show/focus/hide a view, set
+        Follow, Draw Mode, and collapse a track or device. Nothing in the set
+        changes; Jeremy's selection does."""
+        v = self._song.view
+        app_view = self.application().view
+        done = []
+        track = None
+        for key in ("show", "focus", "hide"):
+            if params.get(key) is not None:
+                self._choice_index(params[key], MAIN_VIEWS, key)
+        if params.get("track_index") is not None or params.get("track_type") == "master":
+            track, _track_type, _tindex = self._resolve_track(params)
+        if params.get("scene_index") is not None:
+            scenes = list(self._song.scenes)
+            i = int(params["scene_index"])
+            if not 0 <= i < len(scenes):
+                raise IndexError("scene %d out of range (%d scenes)" % (i, len(scenes)))
+            v.selected_scene = scenes[i]
+            done.append("scene")
+        if track is not None:
+            v.selected_track = track
+            done.append("track")
+        if params.get("clip_index") is not None or params.get("arrangement_index") is not None:
+            if track is None:
+                raise ValueError("Give track_index with clip_index or arrangement_index")
+            if params.get("arrangement_index") is not None:
+                _t, _i, clip, where = self._resolve_clip(params)
+                v.detail_clip = clip
+            else:
+                slots = list(track.clip_slots)
+                i = int(params["clip_index"])
+                if not 0 <= i < len(slots):
+                    raise IndexError("clip slot %d out of range (%d slots)" % (i, len(slots)))
+                v.highlighted_clip_slot = slots[i]
+                if slots[i].has_clip:
+                    v.detail_clip = slots[i].clip
+            done.append("clip")
+        if params.get("device") is not None:
+            if track is None:
+                raise ValueError("Give track_index with device")
+            _t, _tt, _ti, dev, _p, _di, path = self._resolve_device(params)
+            v.select_device(dev)
+            done.append("device")
+            if params.get("device_collapsed") is not None:
+                dev.view.is_collapsed = bool(params["device_collapsed"])
+                done.append("device_collapsed")
+        elif params.get("device_collapsed") is not None:
+            raise ValueError("Give device with device_collapsed")
+        if params.get("collapsed") is not None:
+            if track is None:
+                raise ValueError("Give track_index with collapsed")
+            track.view.is_collapsed = bool(params["collapsed"])
+            done.append("collapsed")
+        for key in ("follow_song", "draw_mode"):
+            if params.get(key) is not None:
+                setattr(v, key, bool(params[key]))
+                done.append(key)
+        for key, fn in (("hide", app_view.hide_view), ("show", app_view.show_view), ("focus", app_view.focus_view)):
+            if params.get(key) is not None:
+                fn(MAIN_VIEWS[self._choice_index(params[key], MAIN_VIEWS, key)])
+                done.append(key)
+        if not done:
+            raise ValueError("Nothing to do: give track_index, scene_index, clip_index/arrangement_index, device, "
+                             "show, focus, hide, follow_song, draw_mode, collapsed or device_collapsed")
+        return Later(lambda: dict(self._view_state(), done=done))
+
+    # ---- 1.12.0: device options, Looper, Wavetable modulation --------------
+
+    @staticmethod
+    def _device_kind(dev):
+        for kind, sentinel, options in DEVICE_OPTIONS:
+            try:
+                if hasattr(dev, sentinel):
+                    return kind, options
+            except Exception:
+                pass
+        return None, None
+
+    @staticmethod
+    def _opt_get(dev, attr):
+        obj = dev
+        parts = attr.split(".")
+        for p in parts[:-1]:
+            obj = getattr(obj, p)
+        return obj, parts[-1]
+
+    def _option_state(self, dev, spec):
+        name, attr, kind, extra, _dep = spec
+        obj, key = self._opt_get(dev, attr)
+        raw = getattr(obj, key)
+        if kind == "bool":
+            return {"value": bool(raw)}
+        if kind in ("float", "ro"):
+            out = {"value": float(raw)}
+            if extra:
+                out["range"] = list(extra)
+            return out
+        v = int(raw)
+        out = {"value": v}
+        if kind == "list":
+            choices = [str(c).strip() for c in getattr(dev, extra)]
+            out["label"] = choices[v] if 0 <= v < len(choices) else None
+            out["choices"] = choices
+        elif kind == "enum":
+            out["label"] = extra[v] if 0 <= v < len(extra) else None
+            out["choices"] = list(extra)
+        elif extra:
+            out["range"] = list(extra)
+        return out
+
+    def _device_options_state(self, dev):
+        kind, options = self._device_kind(dev)
+        st = {"kind": kind, "options": {}}
+        for spec in options or []:
+            self._read(st["options"], spec[0], lambda spec=spec: self._option_state(dev, spec))
+        return st
+
+    def _option_value(self, dev, spec, value):
+        """The raw value to write for one option, validated."""
+        name, attr, kind, extra, _dep = spec
+        if kind == "ro":
+            raise ValueError("%s is read-only" % name)
+        if kind == "bool":
+            if isinstance(value, str):
+                if value.strip().lower() in ("1", "true", "on", "yes"):
+                    return True
+                if value.strip().lower() in ("0", "false", "off", "no"):
+                    return False
+                raise ValueError("%s: give true or false" % name)
+            return bool(value)
+        if kind == "list":
+            return self._choice_index(value, [str(c).strip() for c in getattr(dev, extra)], name)
+        if kind == "enum":
+            return self._choice_index(value, extra, name)
+        num = float(value) if kind == "float" else int(value)
+        if extra and not extra[0] <= num <= extra[1]:
+            raise ValueError("%s %s is outside %s..%s" % (name, num, extra[0], extra[1]))
+        return num
+
+    def _cmd_get_device_options(self, params):
+        """Device-specific settings the parameter list doesn't show: Wavetable
+        wavetables, unison and voices; Drift voice mode and mod matrix; Meld
+        engine and voices; Roar routing; Hybrid Reverb impulse response;
+        Spectral Resonator modes; Shifter pitch mode; EQ Eight mode and
+        oversampling; Looper record length and loop length."""
+        track, _tt, _ti, dev, _p, _di, path = self._resolve_device(params)
+        st = self._device_options_state(dev)
+        if st["kind"] is None:
+            raise ValueError("%r has no device-specific options here (kinds: %s). Use get_device_parameters."
+                             % (dev.name, ", ".join(k for k, _s, _o in DEVICE_OPTIONS)))
+        if st["kind"] == "Looper":
+            self._read(st, "state", lambda: str(self._find_parameter(dev, "State")[1]))
+        return dict(st, track=track.name, device=path, name=dev.name)
+
+    def _cmd_set_device_options(self, params):
+        """Set device-specific options by name: options={"unison_mode": "Shimmer",
+        "osc1_category": "Basics", "osc1_wavetable": "Sine"}. Values are a label
+        from choices or an index. A list that depends on another option set in
+        the same call (a wavetable after its category) is set on the next tick."""
+        track, _tt, _ti, dev, _p, _di, path = self._resolve_device(params)
+        kind, options = self._device_kind(dev)
+        if kind is None:
+            raise ValueError("%r has no device-specific options here" % dev.name)
+        wanted = params.get("options") or {}
+        if not isinstance(wanted, dict) or not wanted:
+            raise ValueError("Give options: {name: value}. %s options: %s" % (kind, ", ".join(s[0] for s in options)))
+        by_name = dict((s[0], s) for s in options)
+        unknown = [k for k in wanted if k not in by_name]
+        if unknown:
+            raise ValueError("Unknown %s option(s) %s. Options: %s" % (kind, ", ".join(unknown),
+                                                                     ", ".join(s[0] for s in options)))
+        before = self._device_options_state(dev)
+        now, later = [], []
+        for spec in options:
+            if spec[0] not in wanted:
+                continue
+            if spec[4] is not None and spec[4] in wanted:
+                later.append(spec)
+            else:
+                now.append((spec, self._option_value(dev, spec, wanted[spec[0]])))
+        for spec, value in now:
+            obj, key = self._opt_get(dev, spec[1])
+            setattr(obj, key, value)
+
+        def report():
+            return dict(self._device_options_state(dev), track=track.name, device=path, before=before["options"],
+                        changed=sorted(wanted))
+
+        def dependents():
+            for spec in later:
+                obj, key = self._opt_get(dev, spec[1])
+                setattr(obj, key, self._option_value(dev, spec, wanted[spec[0]]))
+            return Later(report)
+        return Later(dependents if later else report)
+
+    def _looper(self, params):
+        track, _tt, _ti, dev, _p, _di, path = self._resolve_device(params)
+        if self._device_kind(dev)[0] != "Looper":
+            raise ValueError("%r is not a Looper" % dev.name)
+        return track, dev, path
+
+    def _looper_report(self, track, dev, path, action):
+        st = self._device_options_state(dev)
+        self._read(st, "state", lambda: str(self._find_parameter(dev, "State")[1]))
+        return dict(st, track=track.name, device=path, action=action)
+
+    def _cmd_looper_transport(self, params):
+        """Looper record, overdub, play or stop (makes sound)."""
+        track, dev, path = self._looper(params)
+        action = str(params.get("action", "")).strip().lower()
+        if action not in LOOPER_TRANSPORT:
+            raise ValueError("action must be one of %s" % ", ".join(LOOPER_TRANSPORT))
+        getattr(dev, action)()
+        return Later(lambda: self._looper_report(track, dev, path, action))
+
+    def _cmd_looper_edit(self, params):
+        """Looper undo (since the last overdub), double/half speed, double/half
+        length, or export the loop to an empty clip slot on an audio track."""
+        track, dev, path = self._looper(params)
+        action = str(params.get("action", "")).strip().lower()
+        if action not in LOOPER_EDITS:
+            raise ValueError("action must be one of %s" % ", ".join(LOOPER_EDITS))
+        if action == "export":
+            if params.get("export_clip_index") is None:
+                raise ValueError("Give export_clip_index: an empty slot on an audio track "
+                                 "(export_track_index, default the Looper's own track)")
+            tracks = list(self._song.tracks)
+            ti = params.get("export_track_index")
+            target = tracks[int(ti)] if ti is not None else track
+            if ti is not None and not 0 <= int(ti) < len(tracks):
+                raise IndexError("export_track_index %s out of range" % ti)
+            if not target.has_audio_input:
+                raise ValueError("%r is not an audio track" % target.name)
+            slots = list(target.clip_slots)
+            ci = int(params["export_clip_index"])
+            if not 0 <= ci < len(slots):
+                raise IndexError("export_clip_index %d out of range (%d slots)" % (ci, len(slots)))
+            if slots[ci].has_clip:
+                raise ValueError("slot %d on %r is not empty" % (ci, target.name))
+            if float(dev.loop_length) <= 0:
+                raise ValueError("Looper holds no audio to export")
+            dev.export_to_clip_slot(slots[ci])
+
+            def exported():
+                rep = self._looper_report(track, dev, path, action)
+                rep["exported"] = bool(slots[ci].has_clip)
+                if not rep["exported"]:
+                    rep["warning"] = ("Live made no clip: the audio engine must be on, Looper must hold audio "
+                                      "of fixed length and must not be recording")
+                return rep
+            return Later(exported)
+        getattr(dev, action)()
+        return Later(lambda: self._looper_report(track, dev, path, action))
+
+    def _cmd_clear_looper(self, params):
+        """Erase everything Looper has recorded."""
+        track, dev, path = self._looper(params)
+        dev.clear()
+        return Later(lambda: self._looper_report(track, dev, path, "clear"))
+
+    def _wavetable(self, params):
+        track, _tt, _ti, dev, _p, _di, path = self._resolve_device(params)
+        if self._device_kind(dev)[0] != "Wavetable":
+            raise ValueError("%r is not a Wavetable" % dev.name)
+        return track, dev, path
+
+    @staticmethod
+    def _mod_sources(dev, targets):
+        """How many modulation sources the matrix has: the API doesn't say, so
+        probe get_modulation_value until Live refuses."""
+        if not targets:
+            return 0
+        n = 0
+        while n < 64:
+            try:
+                dev.get_modulation_value(0, n)
+            except Exception:
+                break
+            n += 1
+        return n
+
+    def _wavetable_mod_state(self, dev):
+        targets = [str(t) for t in dev.visible_modulation_target_names]
+        n = self._mod_sources(dev, targets)
+        rows = []
+        for ti, name in enumerate(targets):
+            amounts = []
+            for si in range(n):
+                try:
+                    amounts.append(float(dev.get_modulation_value(ti, si)))
+                except Exception:
+                    amounts.append(None)
+            rows.append({"index": ti, "target": name, "amounts": amounts})
+        return {"source_count": n, "targets": rows}
+
+    def _cmd_get_wavetable_modulation(self, params):
+        """Wavetable's modulation matrix: each visible target and its amount
+        from each source (sources by column index, as in Live's matrix)."""
+        track, dev, path = self._wavetable(params)
+        return dict(self._wavetable_mod_state(dev), track=track.name, device=path)
+
+    def _cmd_set_wavetable_modulation(self, params):
+        """Set the amount from one source to one target in Wavetable's matrix.
+        A target not yet in the matrix is added first (if Live can modulate it)."""
+        track, dev, path = self._wavetable(params)
+        target = params.get("target")
+        if target is None or params.get("source") is None or params.get("amount") is None:
+            raise ValueError("Give target (parameter name), source (column index) and amount")
+        source = int(params["source"])
+        amount = float(params["amount"])
+        targets = [str(t) for t in dev.visible_modulation_target_names]
+        lower = [t.lower() for t in targets]
+        added = False
+        if str(target).lower() not in lower:
+            _i, param = self._find_parameter(dev, target)
+            if not dev.is_parameter_modulatable(param):
+                raise ValueError("Wavetable can't modulate %r" % param.name)
+            dev.add_parameter_to_modulation_matrix(param)
+            added = True
+
+        def apply():
+            names = [str(t).lower() for t in dev.visible_modulation_target_names]
+            want = str(target).lower()
+            if want not in names:
+                raise RuntimeError("%r did not appear in the modulation matrix (targets: %s)"
+                                   % (target, list(dev.visible_modulation_target_names)))
+            ti = names.index(want)
+            n = self._mod_sources(dev, names)
+            if not 0 <= source < n:
+                raise IndexError("source %d out of range (%d sources)" % (source, n))
+            dev.set_modulation_value(ti, source, amount)
+            return Later(lambda: dict(self._wavetable_mod_state(dev), track=track.name, device=path,
+                                      added_target=added, target_index=ti))
+        return Later(apply) if added else apply()
+
+    # ---- 1.12.0: take lanes, grooves, clip duplication ---------------------
+
+    def _take_lane(self, track, index):
+        lanes = list(getattr(track, "take_lanes", []) or [])
+        i = int(index)
+        if not 0 <= i < len(lanes):
+            raise IndexError("take lane %d out of range (%d lanes on %r)" % (i, len(lanes), track.name))
+        return lanes[i]
+
+    def _take_lanes_state(self, track):
+        out = []
+        for li, lane in enumerate(getattr(track, "take_lanes", []) or []):
+            clips = []
+            for ci, c in enumerate(lane.arrangement_clips):
+                clips.append({"arrangement_index": ci, "name": c.name, "start_time": float(c.start_time),
+                              "end_time": float(c.end_time), "is_audio_clip": bool(c.is_audio_clip)})
+            out.append({"index": li, "name": lane.name, "clips": clips})
+        return out
+
+    def _cmd_get_take_lanes(self, params):
+        """A track's take lanes (Arrangement comping) and the clips on each."""
+        track, track_type, tindex = self._resolve_track(params)
+        if track_type != "track":
+            raise ValueError("Take lanes are on regular tracks")
+        return {"track": track.name, "track_index": tindex, "take_lanes": self._take_lanes_state(track)}
+
+    def _cmd_create_take_lane(self, params):
+        """Add a take lane to a track, optionally named."""
+        track, track_type, tindex = self._resolve_track(params)
+        if track_type != "track":
+            raise ValueError("Take lanes are on regular tracks")
+        before = len(list(track.take_lanes))
+        track.create_take_lane()
+        name = params.get("name")
+
+        def named():
+            lanes = list(track.take_lanes)
+            if len(lanes) <= before:
+                raise RuntimeError("Live did not add a take lane")
+            if name:
+                lanes[-1].name = str(name)
+            return Later(lambda: {"track": track.name, "track_index": tindex, "take_lane": len(lanes) - 1,
+                                  "take_lanes": self._take_lanes_state(track)})
+        return Later(named)
+
+    def _cmd_set_take_lane(self, params):
+        """Rename a take lane."""
+        track, track_type, tindex = self._resolve_track(params)
+        if track_type != "track":
+            raise ValueError("Take lanes are on regular tracks")
+        lane = self._take_lane(track, params.get("take_lane", 0))
+        if not params.get("name"):
+            raise ValueError("Give name")
+        lane.name = str(params["name"])
+        return Later(lambda: {"track": track.name, "take_lanes": self._take_lanes_state(track)})
+
+    def _groove_state(self, g, index):
+        st = {"index": index}
+        self._read(st, "name", lambda: g.name)
+        self._read(st, "base", lambda: GROOVE_BASES[int(g.base)])
+        for key in ("quantization_amount", "random_amount", "timing_amount", "velocity_amount"):
+            self._read(st, key, lambda key=key: float(getattr(g, key)))
+        return st
+
+    def _grooves(self):
+        return list(self._song.groove_pool.grooves)
+
+    def _find_groove(self, key):
+        grooves = self._grooves()
+        if not grooves:
+            raise ValueError("The groove pool is empty: drag a groove in from Live's browser (Grooves) first")
+        if isinstance(key, int) or str(key).strip().isdigit():
+            i = int(key)
+            if 0 <= i < len(grooves):
+                return i, grooves[i]
+            raise IndexError("groove %d out of range (%d grooves)" % (i, len(grooves)))
+        for i, g in enumerate(grooves):
+            if g.name.lower() == str(key).strip().lower():
+                return i, g
+        raise ValueError("No groove %r. Grooves: %s" % (key, ", ".join(g.name for g in grooves)))
+
+    def _cmd_get_grooves(self, params):
+        """The groove pool: each groove's base grid and amounts, plus the set's
+        global groove amount."""
+        out = {"grooves": [self._groove_state(g, i) for i, g in enumerate(self._grooves())]}
+        self._read(out, "groove_amount", lambda: float(self._song.groove_amount))
+        return out
+
+    def _cmd_set_groove(self, params):
+        """Change one groove in the pool: name, base (1/4 .. 1/32), quantization,
+        random, timing, velocity amounts."""
+        if params.get("groove") is None:
+            raise ValueError("Give groove: its index or name (get_grooves)")
+        i, g = self._find_groove(params["groove"])
+        before = self._groove_state(g, i)
+        writes = []
+        if params.get("base") is not None:
+            writes.append(("base", self._choice_index(params["base"], GROOVE_BASES, "base")))
+        for key in ("quantization_amount", "random_amount", "timing_amount", "velocity_amount"):
+            if params.get(key) is not None:
+                writes.append((key, float(params[key])))
+        if params.get("name"):
+            writes.append(("name", str(params["name"])))
+        if not writes:
+            raise ValueError("Nothing to set: give name, base or an amount")
+        for key, value in writes:
+            setattr(g, key, value)
+        return Later(lambda: {"before": before, "after": self._groove_state(g, i)})
+
+    def _cmd_duplicate_clip(self, params):
+        """Copy a session clip to an empty slot (target_clip_index, on
+        target_track_index or the same track), or with no target like
+        Duplicate in Live's menu (the next free slot below)."""
+        track, track_type, tindex = self._resolve_track(params)
+        if track_type != "track":
+            raise ValueError("Session clips live on regular tracks")
+        slots = list(track.clip_slots)
+        ci = int(params.get("clip_index", 0))
+        if not 0 <= ci < len(slots):
+            raise IndexError("clip slot %d out of range (%d slots)" % (ci, len(slots)))
+        if not slots[ci].has_clip:
+            raise ValueError("slot %d on %r is empty" % (ci, track.name))
+        name = slots[ci].clip.name
+        if params.get("target_clip_index") is None:
+            if params.get("target_track_index") is not None:
+                raise ValueError("Give target_clip_index with target_track_index")
+            had = [s.has_clip for s in slots]
+            track.duplicate_clip_slot(ci)
+
+            def found():
+                now = list(track.clip_slots)
+                new = [i for i, s in enumerate(now) if s.has_clip and (i >= len(had) or not had[i])]
+                return {"track": track.name, "source": ci, "clip_index": new[0] if new else None, "name": name}
+            return Later(found)
+        tracks = list(self._song.tracks)
+        tt = int(params.get("target_track_index", tindex))
+        if not 0 <= tt < len(tracks):
+            raise IndexError("target_track_index %d out of range" % tt)
+        target = tracks[tt]
+        if bool(target.has_audio_input) != bool(track.has_audio_input):
+            raise ValueError("Copy MIDI clips to MIDI tracks and audio clips to audio tracks")
+        tslots = list(target.clip_slots)
+        tc = int(params["target_clip_index"])
+        if not 0 <= tc < len(tslots):
+            raise IndexError("target_clip_index %d out of range (%d slots)" % (tc, len(tslots)))
+        if tslots[tc].has_clip:
+            raise ValueError("target slot %d on %r is not empty: delete that clip first if you mean to replace it"
+                             % (tc, target.name))
+        slots[ci].duplicate_clip_to(tslots[tc])
+        return Later(lambda: {"track": track.name, "source": ci, "target_track": target.name,
+                              "clip_index": tc, "copied": bool(tslots[tc].has_clip), "name": name})
 
     def _set_device_parameter(self, track_index, device_index, parameter_index, value):
         try:

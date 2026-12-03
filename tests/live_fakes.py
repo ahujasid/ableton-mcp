@@ -126,6 +126,14 @@ class FakeMixer(object):
         self.volume = FakeParameter("Track Volume", 0.85, history=history, kind="volume")
         self.panning = FakeParameter("Track Panning", 0.0, -1.0, 1.0, history=history, kind="pan")
         self.sends = [FakeParameter("%s-Send" % chr(65 + i), history=history) for i in range(sends)]
+        self.left_split_stereo = FakeParameter("Track Left Split Stereo", -1.0, -1.0, 1.0, history=history,
+                                               kind="pan")
+        self.right_split_stereo = FakeParameter("Track Right Split Stereo", 1.0, -1.0, 1.0, history=history,
+                                                kind="pan")
+        self.crossfader = FakeParameter("Crossfade", 0.0, -1.0, 1.0, history=history, kind="pan")
+        self.cue_volume = FakeParameter("Cue Volume", 0.85, history=history, kind="volume")
+        self.panning_mode = 0  # Stereo
+        self.crossfade_assign = 1  # None
 
 
 class Routing(object):
@@ -160,6 +168,9 @@ class FakeTrack(object):
         self.color_index = 0
         self.back_to_arranger = False
         self.muted_via_solo = False
+        self.performance_impact = 0.0
+        self.playing_slot_index = -1
+        self.fired_slot_index = -1
         self._mute = self._solo = self._arm = False
         self._monitoring = 1  # auto
         self.mixer_device = FakeMixer(sends, history)

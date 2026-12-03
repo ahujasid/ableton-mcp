@@ -96,3 +96,18 @@ They create `mcp-test-*` tracks, touch only those, and delete them (`--keep` lea
   `Clip.sample_length` is samples.
 - Live names External Audio Effect "Ext. Audio Effect" in a device chain.
 - Not in the LOM: Track Delay, arrangement automation envelopes, Live's audio I/O preferences.
+- Measured 2026-12-02 on Live 12.4.16 (1.12.0):
+  - Every LOM object has a stable `_live_ptr`; `_same(a, b)` compares it, which finds the selected
+    track, device and Detail View clip through Live's fresh wrappers.
+  - Choice labels can be numbers (Meld voices "2".."12", Spectral Resonator polyphony "2".."16") or carry
+    leading spaces (Looper record lengths " 1 bar"). `_choice_index` matches the label first, trimmed, and
+    only then treats digits as an index.
+  - `Track.delete_clip` on a take-lane clip returns without error and deletes nothing. The API can't
+    delete take lanes or their clips; `delete_arrangement_clip` now checks the clip count went down.
+  - `Clip.groove = None` fails Boost's signature check: the API can assign a groove but not remove it.
+  - Groove amounts are 0..100 (timing 100.0 on the default "Swing 16ths 66", which Live's default
+    template already has in its pool).
+  - Looper reports `loop_length` only after recording stops, and its default Tempo Control sets the song
+    tempo from the first recording (120 -> 66.8 BPM).
+  - Wavetable's modulation matrix has 13 source columns (probed); amounts read back as set (0.5).
+  - `Track.performance_impact` works on every track type, including returns and the master.
