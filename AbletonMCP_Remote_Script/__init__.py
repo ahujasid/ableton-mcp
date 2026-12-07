@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 # AbletonMCP/init.py
 from __future__ import absolute_import, print_function, unicode_literals
 
@@ -12,6 +13,17 @@ import json
 import threading
 import time
 import traceback
+
+# Live 10 embeds Python 2.7, where Live API text is `unicode`: accept it in
+# type checks, and convert with `_text` so non-ASCII names ("45°") don't raise.
+try:
+    _STR = basestring
+    _text = unicode
+    _PY2 = True
+except NameError:
+    _STR = str
+    _text = str
+    _PY2 = False
 
 # Change queue import for Python 2
 try:
@@ -253,7 +265,7 @@ def validate_safety_config(raw):
     for key in ("deny_commands", "allow_commands"):
         if key in raw:
             value = raw[key]
-            if not isinstance(value, list) or any(not isinstance(c, str) or c not in SCRIPT_CAPABILITIES for c in value):
+            if not isinstance(value, list) or any(not isinstance(c, _STR) or c not in SCRIPT_CAPABILITIES for c in value):
                 raise ValueError(key + " must be a list of known command names")
             cfg[key] = list(value)
     return cfg
@@ -712,6 +724,11 @@ class AbletonMCP(ControlSurface):
 
     def update_display(self):
         """Live calls this on its main thread; socket workers only enqueue."""
+        if _PY2:
+            # Live 10's embedded Python 2.7 rarely hands the GIL to socket
+            # worker threads; replies could take 25 s+. A short sleep here,
+            # on Live's ~100 ms main-thread tick, lets them run.
+            time.sleep(0.002)
         ControlSurface.update_display(self)
         self._drain_commands()
 
@@ -873,7 +890,7 @@ class AbletonMCP(ControlSurface):
             "code": code, "command": command_type, "details": getattr(error, "details", {})}}
 
     def _is_mutating_command(self, command_type):
-        if isinstance(command_type, str) and command_type in INTEGRATION_COMMANDS:
+        if isinstance(command_type, _STR) and command_type in INTEGRATION_COMMANDS:
             return INTEGRATION_COMMANDS[command_type][1]
         return command_type in SCRIPT_CAPABILITIES and not (
             command_type.startswith("get_") or command_type in ("inspect_rack", "drain_passive_events"))
@@ -913,7 +930,7 @@ class AbletonMCP(ControlSurface):
 
     def _execute_command_body(self, command):
         """Process a command from the client and return a response"""
-        if not isinstance(command, dict) or not isinstance(command.get("type"), str) or not isinstance(command.get("params", {}), dict):
+        if not isinstance(command, dict) or not isinstance(command.get("type"), _STR) or not isinstance(command.get("params", {}), dict):
             return {"status": "error", "message": "Command requires a string type and object params"}
         command_type = command.get("type", "")
         params = command.get("params", {})
@@ -1327,13 +1344,13 @@ class AbletonMCP(ControlSurface):
                 state["total_clips"] += 1
                 if abs(start/bar - round(start/bar)) > 1e-4:
                     state["off_grid"] += 1
-                    if len(state["problems"])<20: state["problems"].append({"track_index":index,"clip":str(clip.name)[:256],"issue":"off_grid","start":start})
+                    if len(state["problems"])<20: state["problems"].append({"track_index":index,"clip":_text(clip.name)[:256],"issue":"off_grid","start":start})
                 if previous_end is not None:
                     delta=start-previous_end
                     if delta>1e-4: state["gaps"]+=1
                     elif delta < -1e-4:
                         state["overlaps"]+=1
-                        if len(state["problems"])<20: state["problems"].append({"track_index":index,"clip":str(clip.name)[:256],"issue":"overlap","start":start})
+                        if len(state["problems"])<20: state["problems"].append({"track_index":index,"clip":_text(clip.name)[:256],"issue":"overlap","start":start})
                 previous_end = end if previous_end is None else max(previous_end,end)
             return _WAIT_FOR_TICK
         return DeferredOperation(step, max_ticks=130)
@@ -1341,7 +1358,7 @@ class AbletonMCP(ControlSurface):
 
     def _cmd_search_browser(self, params):
         query = params.get("query")
-        if not isinstance(query, str) or not query.strip() or len(query) > 256: raise ValueError("query must be 1..256 characters")
+        if not isinstance(query, _STR) or not query.strip() or len(query) > 256: raise ValueError("query must be 1..256 characters")
         max_results = strict_index(params.get("max_results", 20), "max_results")
         max_nodes = strict_index(params.get("max_nodes", 1500), "max_nodes")
         max_depth = strict_index(params.get("max_depth", 12), "max_depth")
@@ -1374,7 +1391,7 @@ class AbletonMCP(ControlSurface):
                     stack.pop(); continue
                 state["visited"] += 1
                 try:
-                    name = str(item.name)
+                    name = _text(item.name)
                     if query.lower() in name.lower():
                         state["results"].append({"name": name[:256], "path": path[:1024], "uri": str(getattr(item, "uri", ""))[:2048], "is_loadable": bool(getattr(item, "is_loadable", False))})
                     if depth >= max_depth:
@@ -1383,7 +1400,7 @@ class AbletonMCP(ControlSurface):
                         # Capture parent path/depth now; do not close over mutable loop variables.
                         def children(source, parent_path, parent_depth):
                             for child in source:
-                                yield child, parent_path + "/" + str(child.name)[:256], parent_depth + 1
+                                yield child, parent_path + "/" + _text(child.name)[:256], parent_depth + 1
                         stack.append(iter(children(getattr(item, "children", ()), path, depth)))
                 except (AttributeError, RuntimeError):
                     state["truncated"] = True; state["reason"] = "unavailable_node"
@@ -1520,9 +1537,9 @@ class AbletonMCP(ControlSurface):
     def _device_record(self, device, path, budget, depth=0):
         if budget[0] <= 0: return {"truncated": True}
         budget[0] -= 1
-        result = self._target_record(device, device_path=path, class_name=str(device.class_name))
+        result = self._target_record(device, device_path=path, class_name=_text(device.class_name))
         parameters = device.parameters
-        result["parameters"] = [dict(self._parameter_report(p), parameter_index=i, name=str(p.name),
+        result["parameters"] = [dict(self._parameter_report(p), parameter_index=i, name=_text(p.name),
             parameter_id=self._identity_for(p), is_enabled=bool(getattr(p, "is_enabled", True))) for i, p in enumerate(parameters[:128])]
         result["parameters_truncated"] = len(parameters) > 128
         result["can_have_chains"] = bool(getattr(device, "can_have_chains", False))
@@ -1551,7 +1568,7 @@ class AbletonMCP(ControlSurface):
                                    truncated=budget[0] <= 0 or len(track.devices) > len(devices))
 
     def _parse_display(self, text):
-        if not isinstance(text, str): raise ValueError("Display value must include explicit units")
+        if not isinstance(text, _STR): raise ValueError("Display value must include explicit units")
         match = re.fullmatch(r"\s*([-+]?(?:\d+(?:\.\d+)?|\.\d+))\s*(Hz|kHz|ms|s|dB|%|)\s*", text, re.I)
         if not match: raise ValueError("Unsupported or ambiguous display unit")
         number = finite_number(float(match.group(1)), "display")
@@ -1562,12 +1579,12 @@ class AbletonMCP(ControlSurface):
     def _value_for_display(self, param, wanted):
         if getattr(param, "is_quantized", False):
             items = list(param.value_items)
-            matches = [i for i, item in enumerate(items) if str(item) == wanted]
+            matches = [i for i, item in enumerate(items) if _text(item) == wanted]
             if len(matches) != 1: raise ValueError("Quantized display value is missing or ambiguous")
             return finite_number(param.min + matches[0], "parameter", param.min, param.max)
         target, unit = self._parse_display(wanted)
         def read(value):
-            number, found_unit = self._parse_display(str(param.str_for_value(value)))
+            number, found_unit = self._parse_display(_text(param.str_for_value(value)))
             if found_unit != unit: raise ValueError("Display units do not match")
             return number
         low, high = float(param.min), float(param.max)
@@ -1707,7 +1724,7 @@ class AbletonMCP(ControlSurface):
             raise ValueError("Unknown structural field")
         self._check_safety("edit_structure", category="delete" if action.startswith("delete_") else "structure" if action.startswith(("create_", "duplicate_")) else "edit")
         name = params.get("name")
-        if name is not None and (not isinstance(name, str) or len(name) > 256):
+        if name is not None and (not isinstance(name, _STR) or len(name) > 256):
             raise ValueError("name must be a string of at most 256 characters")
         if action.startswith("rename_") and name is None:
             raise ValueError("name is required")
@@ -1809,8 +1826,8 @@ class AbletonMCP(ControlSurface):
                 if len(options) > 256:
                     raise ValueError("Too many routing choices")
                 current = getattr(track, attr)
-                result[key] = str(current.display_name)
-                result["available_" + key] = [str(option.display_name) for option in options]
+                result[key] = _text(current.display_name)
+                result["available_" + key] = [_text(option.display_name) for option in options]
             except (AttributeError, RuntimeError, ValueError) as error:
                 result[key] = None
                 result.setdefault("unavailable", {})[key] = str(error)
@@ -1820,7 +1837,7 @@ class AbletonMCP(ControlSurface):
         return self._routing_record(*self._resolve_track(params))
 
     def _routing_choice(self, wanted, options):
-        if not isinstance(wanted, str):
+        if not isinstance(wanted, _STR):
             raise ValueError("Routing choices must be exact display-name strings")
         matches = [choice for choice in options if choice.display_name == wanted]
         if len(matches) != 1:
@@ -1860,7 +1877,7 @@ class AbletonMCP(ControlSurface):
 
     def _parameter_report(self, param, unit=None):
         value = finite_number(param.value, "parameter value")
-        display = str(param.str_for_value(value)) if callable(getattr(param, "str_for_value", None)) else str(param)
+        display = _text(param.str_for_value(value)) if callable(getattr(param, "str_for_value", None)) else _text(param)
         out = {"value": value, "min": float(param.min), "max": float(param.max), "display": display}
         if unit == "dB":
             match = re.fullmatch(r"\s*(-?inf|[-+]?\d+(?:\.\d+)?)\s*dB\s*", display, re.I)
@@ -1879,7 +1896,7 @@ class AbletonMCP(ControlSurface):
             return lo
         wanted = finite_number(requested, "volume_db")
         def read(value):
-            text = str(param.str_for_value(value))
+            text = _text(param.str_for_value(value))
             match = re.fullmatch(r"\s*(-?inf|[-+]?\d+(?:\.\d+)?)\s*dB\s*", text, re.I)
             if not match:
                 raise ValueError("Parameter does not expose an unambiguous dB display")
@@ -1932,7 +1949,7 @@ class AbletonMCP(ControlSurface):
         for key, value in sends.items():
             if kind == "master":
                 raise ValueError("Master track has no sends")
-            if not isinstance(key, str) or not key.isdigit():
+            if not isinstance(key, _STR) or not key.isdigit():
                 raise ValueError("Send keys must be decimal indices")
             send = mixer.sends[strict_index(int(key), "send_index", len(mixer.sends))]
             changes.append((send, "value", finite_number(value, "send", send.min, send.max)))
@@ -2030,7 +2047,7 @@ class AbletonMCP(ControlSurface):
     def _check_identity(self, obj, token, required=False):
         if token is None and not required:
             return
-        if not isinstance(token, str) or not token:
+        if not isinstance(token, _STR) or not token:
             raise CommandFailure("identity_required", "Read the target identity before this operation")
         known = next((known for key, known in getattr(self, "_target_identities", []) if key == token), None)
         if known is None or not same_live_object(known, obj):
@@ -2567,7 +2584,7 @@ class AbletonMCP(ControlSurface):
     def _create_locator(self, name, time_val):
         """Move, toggle and discover on separate ticks; never toggle an existing cue."""
         target = finite_number(time_val, "time", 0, 1e9)
-        if not isinstance(name, str) or len(name) > 256:
+        if not isinstance(name, _STR) or len(name) > 256:
             raise ValueError("Locator name must be a string of at most 256 characters")
         song = self._song
         if song.is_playing:
@@ -2784,7 +2801,7 @@ class AbletonMCP(ControlSurface):
 
     def _order_roots_by_uri(self, roots, uri):
         """Reorder ``roots`` so the URI's likely root is walked first."""
-        if not isinstance(uri, (bytes, str)) or not uri:
+        if not isinstance(uri, (bytes, _STR)) or not uri:
             return roots
         lowered = uri.lower()
         for attr, markers in self._URI_ROOT_HINTS:
@@ -3480,7 +3497,7 @@ class AbletonMCP(ControlSurface):
                             "is_quantized": bool(getattr(param, "is_quantized", False)),
                         }
                         if hasattr(param, "value_string"):
-                            entry["value_string"] = str(param.value_string)
+                            entry["value_string"] = _text(param.value_string)
                         if hasattr(param, "automation_state"):
                             try:
                                 entry["automation_state"] = int(param.automation_state)
@@ -3635,7 +3652,7 @@ class AbletonMCP(ControlSurface):
             for i, scene in enumerate(self._song.scenes):
                 scenes.append({
                     "index": i,
-                    "name": str(scene.name),
+                    "name": _text(scene.name),
                     "tempo": self._safe_attr(scene, "tempo", float, None),
                     "is_triggered": bool(self._safe_attr(scene, "is_triggered", bool, False)),
                 })
