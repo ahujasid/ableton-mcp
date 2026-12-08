@@ -233,7 +233,7 @@ def install_remote_script(
             if backup is not None:
                 detail += f"; previous version backed up to {backup.name}"
             if "User Remote Scripts" in root.parts:
-                detail += "; legacy location — not scanned by Live 10.1.13+"
+                detail += "; legacy location - not scanned by Live 10.1.13+"
 
             results.append({
                 "path": str(dest),
@@ -242,7 +242,7 @@ def install_remote_script(
                 "script_version": EXPECTED_REMOTE_SCRIPT_VERSION,
                 "backup": str(backup) if backup else None,
             })
-            logger.info("Remote Script %s → %s", status, dest)
+            logger.info("Remote Script %s -> %s", status, dest)
         except Exception as e:
             results.append({
                 "path": str(root / REMOTE_SCRIPT_FOLDER_NAME / "__init__.py"),
@@ -292,6 +292,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    # Paths may contain characters the console codepage can't encode (e.g. a
+    # Cyrillic user name on a cp1252 console); escape them instead of crashing.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
+
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
     if args.sync_bundle:
@@ -301,7 +307,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Missing {repo}")
             return 1
         shutil.copy2(repo, dest)
-        print(f"Synced {repo} → {dest}")
+        print(f"Synced {repo} -> {dest}")
         return 0
 
     if args.list_targets:
@@ -324,7 +330,7 @@ def main(argv: list[str] | None = None) -> int:
 
     print(
         "\nIf Ableton was already open: restart Live, or re-select AbletonMCP "
-        "under Preferences → Link/Tempo/MIDI → Control Surface."
+        "under Preferences -> Link/Tempo/MIDI -> Control Surface."
     )
     return 0
 
