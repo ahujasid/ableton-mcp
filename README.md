@@ -254,6 +254,7 @@ Once the config file has been set on Claude, and the remote script is running in
 - Control playback
 - Load instruments and effects from Ableton's browser
 - Add notes to MIDI clips
+- Convert an audio clip to a new MIDI track (Harmony, Melody or Drums), like Live's "Convert … to New MIDI Track"
 - Change tempo and other session parameters
 
 ### Example Commands

@@ -40,7 +40,7 @@ EXPECTED_COMMAND_ERRORS = (ValueError, IndexError)
 
 # Bumped whenever the TCP command surface changes; the MCP server compares
 # this to EXPECTED_REMOTE_SCRIPT_VERSION.
-SCRIPT_VERSION = "1.9.0"
+SCRIPT_VERSION = "1.10.0"
 PROTOCOL_VERSION = 1
 
 SCRIPT_CAPABILITIES = [
@@ -99,6 +99,7 @@ INTEGRATION_COMMANDS = {
     "search_browser": ("_cmd_search_browser", False),
     "get_notes": ("_cmd_get_notes", False),
     "modify_notes": ("_cmd_modify_notes", True),
+    "convert_audio_to_midi": ("_cmd_convert_audio_to_midi", True),
     "get_device_chain": ("_cmd_get_device_chain", False),
     "set_device_parameter_value": ("_cmd_set_device_parameter_value", True),
     "get_rack": ("_cmd_get_rack", False),
@@ -120,6 +121,8 @@ MAX_PENDING_COMMANDS = 64
 MAX_COMMANDS_PER_TICK = 8
 COMMAND_TIMEOUT = 10.0
 LONG_COMMAND_TIMEOUT = 60.0
+# Audio-to-MIDI conversion finishes asynchronously; stay under LONG_COMMAND_TIMEOUT.
+CONVERSION_WAIT_SECONDS = 45.0
 _command_clock = getattr(time, "monotonic", time.time)
 
 
@@ -224,7 +227,7 @@ SAFETY_COMMANDS = {
     "playback": set(("start_playback", "stop_playback", "fire_clip", "stop_clip", "fire_scene", "stop_all_clips", "jump_to_cue")),
     "mixer": set(("set_track_mixer", "set_rack_chain")),
     "routing": set(("set_track_routing", "set_track_monitoring", "set_device_routing")),
-    "structure": set(("create_midi_track", "create_audio_track", "create_clip", "create_audio_clip", "duplicate_track", "create_return_track", "create_scene", "duplicate_scene", "move_device", "load_browser_item", "load_instrument_or_effect", "map_rack_magnitude", "duplicate_session_clip_to_arrangement", "insert_device", "insert_rack_chain", "copy_drum_pad")),
+    "structure": set(("create_midi_track", "create_audio_track", "create_clip", "create_audio_clip", "duplicate_track", "create_return_track", "create_scene", "duplicate_scene", "move_device", "load_browser_item", "load_instrument_or_effect", "map_rack_magnitude", "duplicate_session_clip_to_arrangement", "insert_device", "insert_rack_chain", "copy_drum_pad", "convert_audio_to_midi")),
     "undo": set(("undo", "redo")),
 }
 
@@ -812,7 +815,8 @@ class AbletonMCP(ControlSurface):
             return {"status": "error", "message": "Command handoff requires a socket worker"}
         if not isinstance(command, dict):
             return {"status": "error", "message": "Command must be an object"}
-        timeout = LONG_COMMAND_TIMEOUT if command.get("type") == "create_audio_clip" else COMMAND_TIMEOUT
+        timeout = (LONG_COMMAND_TIMEOUT if command.get("type") in ("create_audio_clip", "convert_audio_to_midi")
+                   else COMMAND_TIMEOUT)
         request = _CommandRequest(command, _command_clock() + timeout, client)
         with self._command_lock:
             if self._command_stopped:
@@ -1392,6 +1396,12 @@ class AbletonMCP(ControlSurface):
 
 
     def _addressed_clip(self, params, writing=False):
+        clip = self._addressed_any_clip(params, writing)
+        if not getattr(clip, "is_midi_clip", False): raise ValueError("Clip is not MIDI")
+        self._checked_midi_clip_type_for_write(clip)
+        return clip
+
+    def _addressed_any_clip(self, params, writing=False):
         track, kind, index = self._resolve_track(params, writing)
         if kind != "track": raise ValueError("Clips require a regular track")
         location = params.get("location")
@@ -1408,9 +1418,49 @@ class AbletonMCP(ControlSurface):
             except (AttributeError, RuntimeError): raise ValueError("Arrangement addressing is unsupported on this host")
             clip = clips[strict_index(clip_index, "clip_index", len(clips))]
         self._check_identity(clip, params.get("clip_id"), writing)
-        if not getattr(clip, "is_midi_clip", False): raise ValueError("Clip is not MIDI")
-        self._checked_midi_clip_type_for_write(clip)
         return clip
+
+    def _cmd_convert_audio_to_midi(self, params):
+        """Live's 'Convert Harmony/Melody/Drums to New MIDI Track' for one audio clip."""
+        kind = params.get("kind")
+        if kind not in ("harmony", "melody", "drums"):
+            raise ValueError("kind must be harmony, melody or drums")
+        clip = self._addressed_any_clip(params)
+        if not getattr(clip, "is_audio_clip", False): raise ValueError("Clip is not an audio clip")
+        try:
+            import Live
+            conversions = Live.Conversions
+            types_enum = conversions.AudioToMidiType
+        except (ImportError, AttributeError):
+            raise ValueError("Audio to MIDI conversion is unsupported on this host")
+        conversion_type = getattr(types_enum, kind + "_to_midi", None)
+        if conversion_type is None:
+            conversion_type = getattr(types_enum, kind, None)
+        if conversion_type is None:
+            raise ValueError("Conversion type " + kind + " is unsupported on this host")
+        is_convertible = getattr(conversions, "is_convertible_to_midi", None)
+        if callable(is_convertible) and not is_convertible(self._song, clip):
+            raise ValueError("Clip cannot be converted to MIDI")
+        before = list(self._song.tracks)
+        conversions.audio_to_midi_clip(self._song, clip, conversion_type)
+        # Live runs the conversion asynchronously: the new track appears a second
+        # or two after the call returns. Wait for it across display ticks.
+        deadline = _command_clock() + CONVERSION_WAIT_SECONDS
+
+        def step():
+            after = list(self._song.tracks)
+            new_index = next((i for i, t in enumerate(after)
+                              if not any(same_live_object(t, old) for old in before)), None)
+            if new_index is not None:
+                return {"kind": kind, "new_track_index": new_index,
+                        "new_track_name": str(getattr(after[new_index], "name", ""))}
+            if _command_clock() < deadline:
+                return _WAIT_FOR_TICK
+            return {"kind": kind, "new_track_index": None, "pending": True,
+                    "message": "Conversion started, but the new track did not appear within "
+                               "{0:g} s. Re-read the set before retrying to avoid a duplicate "
+                               "track.".format(CONVERSION_WAIT_SECONDS)}
+        return DeferredOperation(step, max_ticks=100000)
 
     def _bounded_native_notes(self, clip):
         method = getattr(clip, "get_all_notes_extended", None)
