@@ -202,11 +202,11 @@ async def server_lifespan(server: FastMCP) -> AsyncIterator[Dict[str, Any]]:
 
         script_info = None
         try:
-            ableton = get_ableton_connection()
+            get_ableton_connection()  # a new connection runs the handshake
             logger.info("Successfully connected to Ableton on startup")
-            from .script_handshake import handshake
+            from .script_handshake import get_cached_script_info
 
-            script_info = handshake(ableton.send_command)
+            script_info = get_cached_script_info()
         except Exception as e:
             logger.warning(f"Could not connect to Ableton on startup: {str(e)}")
             logger.warning("Make sure the Ableton Remote Script is running")
@@ -317,6 +317,11 @@ def get_ableton_connection():
             except Exception:
                 pass
     
+    # A failed command closes the socket. Reconnect here rather than letting
+    # send_command reconnect silently, so the new connection is handshaken.
+    if _ableton_connection is not None and _ableton_connection.sock is None:
+        _ableton_connection = None
+
     # Connection doesn't exist or is invalid, create a new one
     if _ableton_connection is None:
         max_attempts = 3
@@ -326,6 +331,12 @@ def get_ableton_connection():
                 _ableton_connection = AbletonConnection(host=ABLETON_HOST, port=ABLETON_PORT)
                 if _ableton_connection.connect():
                     logger.info("Created new persistent connection to Ableton")
+                    # Handshake on every new connection, not only at startup:
+                    # the server may have started before Live, or Live may have
+                    # restarted with a different Remote Script. handshake()
+                    # records failures itself and never raises.
+                    from .script_handshake import handshake
+                    handshake(_ableton_connection.send_command)
                     return _ableton_connection
                 else:
                     _ableton_connection = None
