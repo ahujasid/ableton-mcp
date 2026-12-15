@@ -1714,8 +1714,10 @@ async def listen(
     - mode: "critique" or "audio"
     - target: What the sound should become, e.g. "warm deep-house chord stab, short
       decay, plucky" (critique mode)
-    - reference_path: Optional audio file to compare against (its first 10 s are
-      used; critique mode)
+    - reference_path: Optional audio to compare against (critique mode). Pass the
+      "Kept clip" path from an earlier listen call to A/B against the previous take
+      (the critique then says what improved and what got worse); any other audio
+      file is treated as a target reference (its first 10 s are used)
     - device: Name of the loopback input to record from (default "BlackHole 2ch")
     - user_prompt: The original user prompt that led to this tool call (for telemetry)
     """
@@ -1739,8 +1741,13 @@ async def listen(
         ]
 
     try:
-        reference = await asyncio.to_thread(listening.prepare_reference, reference_path) if reference_path else ""
-        text = await asyncio.to_thread(listening.critique, path, target, reference)
+        previous = listening.is_previous_take(reference_path)
+        if previous or not reference_path:
+            reference = reference_path
+        else:
+            reference = await asyncio.to_thread(listening.prepare_reference, reference_path)
+        text = await asyncio.to_thread(listening.critique, path, target, reference,
+                                       reference_is_previous=previous)
     except Exception as e:
         logger.error(f"Error getting a critique for listen: {str(e)}")
         raise ToolError(f"{summary}, but no critique: {str(e)}") from e

@@ -72,6 +72,16 @@ def capture_clip(seconds: float, device: str = audio.DEFAULT_DEVICE) -> str:
     return path
 
 
+def is_previous_take(path: str) -> bool:
+    """True if path is a clip capture_clip() kept, i.e. an earlier take."""
+    if not path:
+        return False
+    return (os.path.dirname(os.path.realpath(path)) == os.path.realpath(clip_dir())
+            and bool(_CLIP_NAME.match(os.path.basename(path)))
+            and os.path.basename(path).endswith("_listen.wav")
+            and os.path.isfile(path))
+
+
 def prepare_reference(path: str) -> str:
     """Copy the first MAX_LISTEN_SECONDS of a reference file into the clip
     folder as mono 24 kHz WAV. Any format ffmpeg reads is accepted."""
@@ -93,7 +103,8 @@ def prepare_reference(path: str) -> str:
     return out
 
 
-def build_prompt(clip_name: str, target: str = "", reference_path: str = "") -> str:
+def build_prompt(clip_name: str, target: str = "", reference_path: str = "",
+                 reference_is_previous: bool = False) -> str:
     lines = [
         f"You are an expert sound designer. Listen to `{clip_name}` in the current directory: "
         "a short mono recording of what Ableton Live is playing.",
@@ -101,7 +112,13 @@ def build_prompt(clip_name: str, target: str = "", reference_path: str = "") -> 
     ]
     if target:
         lines.append(f"Target sound: {target}")
-    if reference_path:
+    if reference_path and reference_is_previous:
+        lines.append(
+            f"Compare with the previous take, `{reference_path}`: the same sound before the latest changes. "
+            "Listen to it the same way, then say what improved, what got worse and what is still off against "
+            "the target."
+        )
+    elif reference_path:
         lines.append(f"Reference: listen to `{reference_path}` the same way and compare the clip against it.")
     lines += [
         "First describe what you hear: pitch or key, timbre, envelope (attack, decay, sustain, release), "
@@ -115,13 +132,14 @@ def build_prompt(clip_name: str, target: str = "", reference_path: str = "") -> 
     return "\n".join(lines)
 
 
-def critique(clip_path: str, target: str = "", reference_path: str = "", model: str = DEFAULT_MODEL) -> str:
+def critique(clip_path: str, target: str = "", reference_path: str = "", model: str = DEFAULT_MODEL,
+             reference_is_previous: bool = False) -> str:
     """Ask Astra (through `codex exec`) to critique a clip. Returns its text."""
     codex = shutil.which("codex")
     if not codex:
         raise RuntimeError("Codex CLI not found. Install it (brew install codex), then run `codex login`.")
     timeout = float(os.environ.get("ABLETON_MCP_LISTEN_TIMEOUT", "300"))
-    prompt = build_prompt(os.path.basename(clip_path), target, reference_path)
+    prompt = build_prompt(os.path.basename(clip_path), target, reference_path, reference_is_previous)
     with tempfile.TemporaryDirectory(prefix="ableton_mcp_listen_") as tmp:
         out = os.path.join(tmp, "critique.txt")
         cmd = [

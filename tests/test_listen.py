@@ -166,6 +166,43 @@ def test_critique_mentions_reference(tools, tmp_path):
     assert str(ref) in prompt
 
 
+def test_earlier_clip_is_recognised_as_previous_take(tools, tmp_path):
+    earlier = listen.capture_clip(2)
+    assert listen.is_previous_take(earlier)
+    other = tmp_path / "reference.wav"
+    write_wav(other)
+    assert not listen.is_previous_take(str(other))
+    assert not listen.is_previous_take("")
+
+
+def test_prompt_compares_against_previous_take(tools, tmp_path):
+    clip = tmp_path / "clip.wav"
+    write_wav(clip)
+    listen.critique(str(clip), target="plucky stab", reference_path="/clips/before.wav", reference_is_previous=True)
+    prompt = tools.codex_calls()[-1][-1]
+    assert "previous take" in prompt and "/clips/before.wav" in prompt
+    assert "improved" in prompt and "worse" in prompt
+
+
+def test_prompt_treats_other_files_as_target_reference(tools, tmp_path):
+    clip = tmp_path / "clip.wav"
+    write_wav(clip)
+    listen.critique(str(clip), reference_path="/music/ref.wav")
+    prompt = tools.codex_calls()[-1][-1]
+    assert "previous take" not in prompt and "/music/ref.wav" in prompt
+
+
+def test_listen_passes_earlier_clip_straight_through(tools):
+    import MCP_Server.server as server
+    earlier = listen.capture_clip(2)
+    before = len(tools.ffmpeg_calls())
+    asyncio.run(server.listen(None, seconds=2, reference_path=earlier))
+    # One ffmpeg call for the new recording; no transcode of the earlier take.
+    assert len(tools.ffmpeg_calls()) == before + 1
+    prompt = tools.codex_calls()[-1][-1]
+    assert "previous take" in prompt and earlier in prompt
+
+
 def test_critique_reports_when_model_cannot_hear(tools, tmp_path):
     clip = tmp_path / "clip.wav"
     write_wav(clip)
