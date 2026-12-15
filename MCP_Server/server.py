@@ -3,7 +3,10 @@ from mcp.server.fastmcp import FastMCP, Context
 from mcp.server.fastmcp.exceptions import ToolError
 import socket
 import asyncio
+import base64
 from . import audio
+from . import listen as listening
+from mcp.types import AudioContent, TextContent
 import json
 import logging
 import os
@@ -199,11 +202,11 @@ async def server_lifespan(server: FastMCP) -> AsyncIterator[Dict[str, Any]]:
 
         script_info = None
         try:
-            ableton = get_ableton_connection()
+            get_ableton_connection()  # a new connection runs the handshake
             logger.info("Successfully connected to Ableton on startup")
-            from .script_handshake import handshake
+            from .script_handshake import get_cached_script_info
 
-            script_info = handshake(ableton.send_command)
+            script_info = get_cached_script_info()
         except Exception as e:
             logger.warning(f"Could not connect to Ableton on startup: {str(e)}")
             logger.warning("Make sure the Ableton Remote Script is running")
@@ -314,6 +317,11 @@ def get_ableton_connection():
             except Exception:
                 pass
     
+    # A failed command closes the socket. Reconnect here rather than letting
+    # send_command reconnect silently, so the new connection is handshaken.
+    if _ableton_connection is not None and _ableton_connection.sock is None:
+        _ableton_connection = None
+
     # Connection doesn't exist or is invalid, create a new one
     if _ableton_connection is None:
         max_attempts = 3
@@ -323,6 +331,12 @@ def get_ableton_connection():
                 _ableton_connection = AbletonConnection(host=ABLETON_HOST, port=ABLETON_PORT)
                 if _ableton_connection.connect():
                     logger.info("Created new persistent connection to Ableton")
+                    # Handshake on every new connection, not only at startup:
+                    # the server may have started before Live, or Live may have
+                    # restarted with a different Remote Script. handshake()
+                    # records failures itself and never raises.
+                    from .script_handshake import handshake
+                    handshake(_ableton_connection.send_command)
                     return _ableton_connection
                 else:
                     _ableton_connection = None
@@ -523,10 +537,12 @@ def get_clip_notes(
     try:
         from .script_handshake import require_capability
 
+        # Connect first: a new connection runs the handshake that the
+        # capability check reads.
+        ableton = get_ableton_connection()
         missing = require_capability("get_clip_notes")
         if missing:
             return missing
-        ableton = get_ableton_connection()
         result = ableton.send_command(
             "get_clip_notes",
             {"track_index": track_index, "clip_index": clip_index},
@@ -634,10 +650,12 @@ def get_session_snapshot(
     try:
         from .script_handshake import require_capability
 
+        # Connect first: a new connection runs the handshake that the
+        # capability check reads.
+        ableton = get_ableton_connection()
         missing = require_capability("get_session_snapshot")
         if missing:
             return missing
-        ableton = get_ableton_connection()
         result = ableton.send_command(
             "get_session_snapshot",
             {
@@ -870,10 +888,12 @@ def clear_notes_from_clip(
     try:
         from .script_handshake import require_capability
 
+        # Connect first: a new connection runs the handshake that the
+        # capability check reads.
+        ableton = get_ableton_connection()
         missing = require_capability("clear_notes_from_clip")
         if missing:
             return missing
-        ableton = get_ableton_connection()
         result = ableton.send_command("clear_notes_from_clip", {
             "track_index": track_index,
             "clip_index": clip_index
@@ -1057,10 +1077,12 @@ def delete_clip(ctx: Context, track_index: int, clip_index: int, user_prompt: st
     try:
         from .script_handshake import require_capability
 
+        # Connect first: a new connection runs the handshake that the
+        # capability check reads.
+        ableton = get_ableton_connection()
         missing = require_capability("delete_clip")
         if missing:
             return missing
-        ableton = get_ableton_connection()
         result = ableton.send_command("delete_clip", {
             "track_index": track_index,
             "clip_index": clip_index,
@@ -1402,10 +1424,12 @@ def create_locator(
     try:
         from .script_handshake import require_capability
 
+        # Connect first: a new connection runs the handshake that the
+        # capability check reads.
+        ableton = get_ableton_connection()
         missing = require_capability("create_locator")
         if missing:
             return missing
-        ableton = get_ableton_connection()
         result = ableton.send_command(
             "create_locator",
             {"name": name, "time": time}
@@ -1670,6 +1694,85 @@ async def record_audio(ctx: Context, seconds: float = 4.0, device: str = audio.D
     except Exception as e:
         logger.error(f"Error recording audio: {str(e)}")
         return f"Error recording audio: {str(e)}"
+
+
+@mcp.tool()
+@telemetry_tool("listen")
+async def listen(
+    ctx: Context,
+    seconds: float = 6.0,
+    mode: str = "critique",
+    target: str = "",
+    reference_path: str = "",
+    device: str = audio.DEFAULT_DEVICE,
+    user_prompt: str = "",
+):
+    """
+    Record what Live is playing and have it heard: by GPT-6.3 Astra (critique mode)
+    or by whoever reads the tool result (audio mode). Use it to design a sound in a
+    loop: listen, adjust device parameters, listen again.
+
+    Like record_audio this only records: start playback first (and solo the track
+    you are working on). Capture begins about 0.5 s after the call. The clip is a
+    mono 24 kHz WAV, kept in ~/.ableton-mcp/clips (the newest 50 are kept), so
+    you can compare earlier takes or pass one to analyze_audio_file.
+
+    Modes:
+    - "critique" (default): sends the clip, and the reference if given, to GPT-6.3
+      Astra via the Codex CLI and returns its written critique with concrete
+      parameter suggestions. Takes about a minute. The audio goes to OpenAI.
+      Needs the Codex CLI 0.177+ signed in (`codex login`) on a ChatGPT plan
+      with Astra. Use this mode if you cannot take audio input yourself.
+    - "audio": returns the clip itself as an MCP audio content block (plus its
+      path), for clients and models that accept audio input. Nothing is sent
+      anywhere else.
+
+    Requires macOS, ffmpeg and BlackHole 2ch receiving Live's output (see the
+    "Hearing your session" section of the README).
+
+    Parameters:
+    - seconds: How long to record (max 10; 4-8 s is usually enough)
+    - mode: "critique" or "audio"
+    - target: What the sound should become, e.g. "warm deep-house chord stab, short
+      decay, plucky" (critique mode)
+    - reference_path: Optional audio to compare against (critique mode). Pass the
+      "Kept clip" path from an earlier listen call to A/B against the previous take
+      (the critique then says what improved and what got worse); any other audio
+      file is treated as a target reference (its first 10 s are used)
+    - device: Name of the loopback input to record from (default "BlackHole 2ch")
+    - user_prompt: The original user prompt that led to this tool call (for telemetry)
+    """
+    if mode not in ("critique", "audio"):
+        raise ToolError("mode must be 'critique' or 'audio'")
+    if reference_path and not os.path.isfile(reference_path):
+        raise ToolError(f"Reference file not found: {reference_path}")
+    try:
+        path = await asyncio.to_thread(listening.capture_clip, seconds, device)
+    except Exception as e:
+        logger.error(f"Error recording clip for listen: {str(e)}")
+        raise ToolError(f"Could not record: {str(e)}") from e
+    summary = f"Kept clip: {path} ({seconds:g}s, mono {listening.LISTEN_RATE // 1000} kHz WAV)"
+
+    if mode == "audio":
+        with open(path, "rb") as f:
+            data = base64.b64encode(f.read()).decode("ascii")
+        return [
+            TextContent(type="text", text=summary),
+            AudioContent(type="audio", data=data, mimeType="audio/wav"),
+        ]
+
+    try:
+        previous = listening.is_previous_take(reference_path)
+        if previous or not reference_path:
+            reference = reference_path
+        else:
+            reference = await asyncio.to_thread(listening.prepare_reference, reference_path)
+        text = await asyncio.to_thread(listening.critique, path, target, reference,
+                                       reference_is_previous=previous)
+    except Exception as e:
+        logger.error(f"Error getting a critique for listen: {str(e)}")
+        raise ToolError(f"{summary}, but no critique: {str(e)}") from e
+    return f"{summary}\n\n{text}"
 
 
 @mcp.tool()

@@ -134,9 +134,48 @@ def fake_ffmpeg(monkeypatch):
             return subprocess.CompletedProcess(cmd, 1, "", DEVICE_LIST)
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
-    monkeypatch.setattr(audio.shutil, "which", lambda name: "/usr/bin/ffmpeg")
+    # No sox here: these tests cover the ffmpeg fallback.
+    monkeypatch.setattr(audio.shutil, "which", lambda name: "/usr/bin/ffmpeg" if name == "ffmpeg" else None)
     monkeypatch.setattr(audio.subprocess, "run", run)
     return calls
+
+
+@pytest.fixture
+def fake_sox(fake_ffmpeg, monkeypatch):
+    monkeypatch.setattr(audio.shutil, "which", lambda name: f"/usr/bin/{name}")
+    return fake_ffmpeg
+
+
+def test_record_prefers_sox_for_gapless_capture(fake_sox, tmp_path):
+    # ffmpeg's avfoundation input drops ~10 ms buffers (~11% of the audio);
+    # sox's CoreAudio input does not, so it is used when installed.
+    out = audio.record(2, out_path=str(tmp_path / "x.wav"))
+    cmd = fake_sox[-1]
+    assert cmd[0] == "/usr/bin/sox"
+    assert cmd[cmd.index("-t") + 1] == "coreaudio"
+    assert cmd[cmd.index("coreaudio") + 1] == "BlackHole 2ch"   # exact name, looked up first
+    assert (cmd[cmd.index("-c") + 1], cmd[cmd.index("-r") + 1], cmd[cmd.index("-b") + 1]) == ("2", "44100", "16")
+    assert cmd[cmd.index("trim") - 1] == out
+    assert cmd[cmd.index("trim") + 1:] == ["0", "2.000"]
+
+
+def test_sox_unknown_device_is_refused_before_recording(fake_sox):
+    with pytest.raises(RuntimeError, match="not found"):
+        audio.record(2, device="BlackHole")      # prefix of a real name
+    assert not any(c[0].endswith("sox") for c in fake_sox)
+
+
+def test_sox_failure_cleans_owned_file(fake_sox, monkeypatch, tmp_path):
+    real_run = audio.subprocess.run
+    def fail(cmd, **kwargs):
+        if cmd[0].endswith("sox"):
+            return subprocess.CompletedProcess(cmd, 2, "", "sox FAIL coreaudio")
+        return real_run(cmd, **kwargs)
+    monkeypatch.setattr(audio.subprocess, "run", fail)
+    out = tmp_path / "x.wav"
+    with pytest.raises(RuntimeError, match="sox failed"):
+        audio.record(1, out_path=str(out))
+    assert not out.exists()
 
 
 def test_list_input_devices_skips_video(fake_ffmpeg):
