@@ -83,9 +83,13 @@ def list_input_devices() -> list:
     return list(_input_devices())
 
 
-def record(seconds: float, device: str = DEFAULT_DEVICE, out_path: str = None) -> str:
-    """Record `seconds` of the named input device to a stereo 16-bit WAV.
-    Blocks until done and returns the file path.
+def record(seconds: float, device: str = DEFAULT_DEVICE, out_path: str = None,
+           channels: int = 2, rate: int = SAMPLE_RATE, keep: bool = False) -> str:
+    """Record `seconds` of the named input device to a 16-bit WAV (stereo
+    44.1 kHz by default). Blocks until done and returns the file path.
+
+    The file is deleted at exit (or by analyze_audio) unless keep=True; a
+    failed recording is always deleted.
 
     Capture starts roughly 0.5 s after the call (device lookup + ffmpeg
     startup), so whatever plays in that window is not recorded."""
@@ -111,11 +115,14 @@ def record(seconds: float, device: str = DEFAULT_DEVICE, out_path: str = None) -
         proc = subprocess.run(
             [_ffmpeg(), "-y", "-hide_banner", "-loglevel", "error",
              "-f", "avfoundation", "-i", f":{devices[device]}",
-             "-t", f"{seconds:.3f}", "-ac", "2", "-ar", str(SAMPLE_RATE), "-c:a", "pcm_s16le", out_path],
+             "-t", f"{seconds:.3f}", "-ac", str(channels), "-ar", str(rate), "-c:a", "pcm_s16le", out_path],
             capture_output=True, text=True, timeout=seconds + 30,
         )
         if proc.returncode != 0:
             raise RuntimeError(f"ffmpeg failed: {proc.stderr.strip() or 'no output'}")
+        if keep:
+            with _owned_lock:
+                _owned_recordings.discard(out_path)
         return out_path
     except BaseException:
         cleanup_recording(out_path)

@@ -382,6 +382,15 @@ Install `ableton-mcp[audio]` for NumPy-based WAV analysis. Core startup does not
 
 `record_audio` records at most 30 seconds. Analysis accepts temporary 16-bit WAVs up to 120 seconds, 8 channels and 4 million samples, whichever limit is reached first. Recording and analysis run off the event loop. Failed/cancelled captures clean their owned temporary output; successful recordings last until analysis or server shutdown. Existing output paths are never overwritten. Real capture support remains unverified until tested with the user's configured loopback device.
 
+### Listening with an audio-capable model
+
+`listen` records a clip the same way (macOS, ffmpeg, BlackHole) but keeps it: at most 10 seconds, mono 24 kHz WAV, saved in `~/.ableton-mcp/clips` (the newest 50 are kept; set `ABLETON_MCP_CLIP_DIR` to change the folder). Two modes:
+
+- `mode="critique"` (default) sends the clip, and an optional `reference_path`, to GPT-6.3 Astra through the Codex CLI and returns its written critique against a `target` description, with concrete parameter suggestions. The audio goes to OpenAI. This needs Codex CLI 0.177 or newer, signed in (`codex login`) on a ChatGPT plan that includes Astra. `codex debug models` should list `gpt-6.3-astra` with `audio` input (sign in again after a plan change). Codex passes audio to the model only with its experimental `file_backed_tool_audio` feature, so `listen` switches it on for each call. Set `ABLETON_MCP_LISTEN_MODEL` or `ABLETON_MCP_LISTEN_TIMEOUT` (seconds, default 300) to override.
+- `mode="audio"` returns the clip as an MCP audio content block, for clients and models that take audio input. Nothing is sent anywhere else.
+
+A typical loop: start playback, call `listen` with a target, adjust device parameters, then listen again.
+
 ### Offline analysis and MIDI previews
 
 Install `ableton-mcp[analysis]` to enable `analyze_audio_file` (NumPy, SciPy and soundfile). It reads an existing file without rendering or changing Live. Limits are 128 MiB per file, 120 seconds per selected segment, 6 million decoded samples and 8 channels. Loudness/spectrum measurements are reported separately from heuristic tempo, tonality and mix advice.
