@@ -58,11 +58,17 @@ class FakeTools:
                 with open(out, "w") as f:
                     f.write(self.critique)
             return subprocess.CompletedProcess(cmd, self.codex_returncode, "", "codex: boom")
-        write_wav(cmd[-1])  # ffmpeg: the output path is always last
+        write_wav(next(a for a in reversed(cmd) if a.endswith(".wav")))  # the output path
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
     def ffmpeg_calls(self):
         return [c for c, _ in self.calls if c[0].endswith("ffmpeg") and "-list_devices" not in c]
+
+    def sox_calls(self):
+        return [c for c, _ in self.calls if c[0].endswith("sox")]
+
+    def audio_calls(self):
+        return self.ffmpeg_calls() + self.sox_calls()
 
     def codex_calls(self):
         return [c for c, _ in self.calls if c[0].endswith("codex")]
@@ -88,10 +94,10 @@ def arg(cmd, flag):
 
 def test_capture_records_short_mono_24k_clip_and_keeps_it(tools, tmp_path):
     path = listen.capture_clip(4)
-    cmd = tools.ffmpeg_calls()[-1]
-    assert arg(cmd, "-ac") == "1"
-    assert arg(cmd, "-ar") == "24000"
-    assert arg(cmd, "-t") == "4.000"
+    cmd = tools.sox_calls()[-1]
+    assert arg(cmd, "-c") == "1"
+    assert arg(cmd, "-r") == "24000"
+    assert arg(cmd, "trim") == "0" and cmd[-1] == "4.000"
     assert os.path.dirname(path) == str(tmp_path / "clips")
     # Not owned by the temp-file cleanup that analyze_audio and atexit use.
     audio._cleanup_all()
@@ -102,13 +108,13 @@ def test_capture_records_short_mono_24k_clip_and_keeps_it(tools, tmp_path):
 def test_capture_rejects_long_or_bad_durations_before_recording(tools, seconds):
     with pytest.raises(ValueError):
         listen.capture_clip(seconds)
-    assert tools.ffmpeg_calls() == []
+    assert tools.audio_calls() == []
 
 
 def test_record_audio_defaults_are_unchanged(tools, tmp_path):
     out = audio.record(2, out_path=str(tmp_path / "x.wav"))
-    cmd = tools.ffmpeg_calls()[-1]
-    assert (arg(cmd, "-ac"), arg(cmd, "-ar")) == ("2", "44100")
+    cmd = tools.sox_calls()[-1]
+    assert (arg(cmd, "-c"), arg(cmd, "-r")) == ("2", "44100")
     audio._cleanup_all()
     assert not os.path.exists(out)  # still a temp recording, cleaned at exit
 
@@ -195,10 +201,10 @@ def test_prompt_treats_other_files_as_target_reference(tools, tmp_path):
 def test_listen_passes_earlier_clip_straight_through(tools):
     import MCP_Server.server as server
     earlier = listen.capture_clip(2)
-    before = len(tools.ffmpeg_calls())
+    before = len(tools.audio_calls())
     asyncio.run(server.listen(None, seconds=2, reference_path=earlier))
-    # One ffmpeg call for the new recording; no transcode of the earlier take.
-    assert len(tools.ffmpeg_calls()) == before + 1
+    # One call for the new recording; no transcode of the earlier take.
+    assert len(tools.audio_calls()) == before + 1
     prompt = tools.codex_calls()[-1][-1]
     assert "previous take" in prompt and earlier in prompt
 
@@ -253,7 +259,7 @@ def test_listen_rejects_bad_mode_before_recording(tools):
     import MCP_Server.server as server
     with pytest.raises(ToolError, match="mode"):
         asyncio.run(server.listen(None, seconds=2, mode="both"))
-    assert tools.ffmpeg_calls() == []
+    assert tools.audio_calls() == []
 
 
 def test_listen_runs_off_the_event_loop(tools, monkeypatch):

@@ -3,7 +3,8 @@
 Live's API has no way to render audio, so we record its output from a loopback
 device instead (macOS + ffmpeg):
 
-  1. brew install ffmpeg blackhole-2ch
+  1. brew install ffmpeg sox blackhole-2ch   (sox records without gaps;
+     without it ffmpeg is used, which drops ~11% of the audio in short gaps)
   2. In Audio MIDI Setup, create a Multi-Output Device with your speakers AND
      BlackHole 2ch, and pick it as Live's output (Settings -> Audio). You keep
      hearing playback while BlackHole receives a copy.
@@ -112,14 +113,24 @@ def record(seconds: float, device: str = DEFAULT_DEVICE, out_path: str = None,
     with _owned_lock:
         _owned_recordings.add(out_path)
     try:
-        proc = subprocess.run(
-            [_ffmpeg(), "-y", "-hide_banner", "-loglevel", "error",
-             "-f", "avfoundation", "-i", f":{devices[device]}",
-             "-t", f"{seconds:.3f}", "-ac", str(channels), "-ar", str(rate), "-c:a", "pcm_s16le", out_path],
-            capture_output=True, text=True, timeout=seconds + 30,
-        )
+        # ffmpeg's avfoundation input drops ~10 ms buffers about 11 times a
+        # second (measured: 6 s requested -> 5.3 s written, with gaps), which
+        # time-compresses the recording. sox's CoreAudio input is gapless, so
+        # use it when installed. The device was matched exactly above.
+        sox = shutil.which("sox")
+        if sox:
+            tool = "sox"
+            cmd = [sox, "-q", "-t", "coreaudio", device,
+                   "-c", str(channels), "-r", str(rate), "-b", "16", out_path,
+                   "trim", "0", f"{seconds:.3f}"]
+        else:
+            tool = "ffmpeg"
+            cmd = [_ffmpeg(), "-y", "-hide_banner", "-loglevel", "error",
+                   "-f", "avfoundation", "-i", f":{devices[device]}",
+                   "-t", f"{seconds:.3f}", "-ac", str(channels), "-ar", str(rate), "-c:a", "pcm_s16le", out_path]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=seconds + 30)
         if proc.returncode != 0:
-            raise RuntimeError(f"ffmpeg failed: {proc.stderr.strip() or 'no output'}")
+            raise RuntimeError(f"{tool} failed: {proc.stderr.strip() or 'no output'}")
         if keep:
             with _owned_lock:
                 _owned_recordings.discard(out_path)
