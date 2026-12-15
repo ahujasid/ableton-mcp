@@ -113,3 +113,18 @@ def test_existing_connection_does_not_handshake_again(live):
     server.get_ableton_connection()
     server.get_ableton_connection()
     assert live.commands.count("get_script_info") == 1
+
+
+@pytest.mark.parametrize("tool, args", [
+    ("get_clip_notes", {"track_index": 0, "clip_index": 0}),
+    ("clear_notes_from_clip", {"track_index": 0, "clip_index": 0}),
+    ("delete_clip", {"track_index": 0, "clip_index": 0}),
+])
+def test_core_gated_tools_connect_before_checking(live, tool, args):
+    # Same scenario for the gated tools defined in server.py itself.
+    live.running = True
+    live.capabilities = ["get_clip_notes", "clear_notes_from_clip", "delete_clip"]
+    result = call(tool, args)
+    blocks = result[0] if isinstance(result, tuple) else result
+    assert "missing capability" not in blocks[0].text
+    assert live.commands[0] == "get_script_info" and tool in live.commands
