@@ -67,6 +67,7 @@ def _suggested_config(message):
     ({}, '', {'allow': {'delete': True}, 'saved_set_allow': {'delete': True}}),
     ({}, '/sets/a.als', {'allow': {'delete': True}, 'saved_set_allow': {'delete': True}}),
     ({'allow': {'delete': True}}, '/sets/a.als', {'saved_set_allow': {'delete': True}}),
+    ({'allow': {'delete': True}}, None, {'saved_set_allow': {'delete': True}}),  # saved state unknown
     ({'saved_set_allow': {'delete': True}}, '', {'allow': {'delete': True}}),
 ])
 def test_refusal_names_settings_that_allow_it(rs, monkeypatch, tmp_path, config, file_path, suggested):
@@ -75,6 +76,7 @@ def test_refusal_names_settings_that_allow_it(rs, monkeypatch, tmp_path, config,
     assert 'ABLETON_MCP_SAFETY_CONFIG' in refused['message']
     assert 'Ask the user' in refused['message']
     assert _suggested_config(refused['message']) == suggested
+    assert ('unless Live reports the set as unsaved' in refused['message']) == (len(suggested) == 2)
     # Following the advice must work, not lead to a second refusal.
     fixed = dict(config, **suggested)
     assert _refuse_clear(rs, monkeypatch, tmp_path, fixed, file_path)['status'] == 'success'

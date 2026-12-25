@@ -310,7 +310,7 @@ Deletion is off by default, so `clear_notes_from_clip`, `delete_clip` and the de
 }
 ```
 
-`allow` is enough for a set that has never been saved. Sets saved to disk also need `saved_set_allow`. The file is read on every command, so you don't need to restart Live.
+`allow` is enough for a set that has never been saved. Sets saved to disk also need `saved_set_allow`, and so does any set if Live can't report whether it has been saved. The file is read on every command, so you don't need to restart Live.
 
 The same file can make the server read-only or block individual commands. See [Integration safety](docs/integration-safety.md) for all the options.
 

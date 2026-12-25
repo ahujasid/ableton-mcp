@@ -293,7 +293,7 @@ def safety_refusal(cfg, category):
         message += " in saved or unknown sets"
     message += ". To allow it, the user can set " + json.dumps(needed, sort_keys=True) + " in " + where
     if len(needed) == 2:
-        message += " (saved_set_allow is only needed for sets saved to disk)"
+        message += " (saved_set_allow is needed unless Live reports the set as unsaved)"
     return message + ". Ask the user before changing this file."
 
 
