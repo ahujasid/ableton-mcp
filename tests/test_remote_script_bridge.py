@@ -19,11 +19,9 @@ socket). No Ableton, no network.
 
 import importlib.util
 import json
-import ast
 import inspect
 import socket
 import threading
-import textwrap
 import sys
 import types
 from pathlib import Path
@@ -492,16 +490,55 @@ def test_worker_cannot_drain_command_queue(script_module):
     assert errors == ["Command queue must be drained on Live's main thread"]
 
 
-def test_handshake_advertises_every_supported_command(script_module):
+def test_every_advertised_command_has_a_matching_handler(script_module):
     inst = make_instance(script_module)
-    tree = ast.parse(textwrap.dedent(inspect.getsource(inst._execute_command_body)))
-    supported = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Compare) and isinstance(node.left, ast.Name) and node.left.id == "command_type" and isinstance(node.ops[0], ast.Eq):
-            supported.add(node.comparators[0].value)
-    info = inst._get_script_info()
-    assert set(info["capabilities"]) == supported | set(script_module.INTEGRATION_COMMANDS)
-    assert {"start_playback", "stop_playback", "set_current_song_time", "get_browser_tree"} <= supported
+    core, integration = script_module.CORE_COMMANDS, script_module.INTEGRATION_COMMANDS
+    assert not set(core) & set(integration)
+    for name, (method, _, arguments) in core.items():
+        # Arguments are passed by position, so names and order must match.
+        accepted = list(inspect.signature(getattr(inst, method)).parameters)
+        renamed = {"set_current_song_time": ["time_val"], "create_locator": ["name", "time_val"]}
+        assert renamed.get(name, [param for param, _ in arguments]) == accepted, name
+    for name, (method, _) in integration.items():
+        assert list(inspect.signature(getattr(inst, method)).parameters) == ["params"], name
+
+
+def test_commands_treated_as_read_only(script_module):
+    """Anything missing here is subject to the safety policy and undo grouping."""
+    assert {name for name, spec in script_module.CORE_COMMANDS.items() if not spec[1]} == {
+        "get_script_info", "get_session_info", "get_track_info", "inspect_rack",
+        "get_arrangement_clips", "get_browser_item", "get_browser_tree",
+        "get_browser_items_at_path", "get_clip_notes", "get_device_parameters",
+        "get_session_snapshot", "drain_passive_events",
+    }
+
+
+def test_core_commands_pass_arguments_in_order_with_defaults(script_module):
+    inst = make_instance(script_module)
+    calls = []
+    inst._create_clip = lambda *args: calls.append(args)
+    inst._execute_command_body({"type": "create_clip", "params": {"clip_index": 3, "length": 8.0, "extra": 1}})
+    inst._execute_command_body({"type": "create_clip"})
+    assert calls == [(0, 3, 8.0), (0, 0, 4.0)]
+
+
+@pytest.mark.parametrize("command_type", ["nope", "get_browser_categories", "get_browser_items"])
+def test_unknown_commands_are_reported_as_unknown(script_module, command_type):
+    result = make_instance(script_module)._execute_command({"type": command_type})
+    assert result["status"] == "error"
+    assert result["message"] == "Unknown command: " + command_type
+
+
+@pytest.mark.parametrize("command_type", [None, 7, ["set_tempo"], {"a": 1}])
+def test_non_string_command_type_is_an_error_not_a_crash(script_module, command_type):
+    result = make_instance(script_module)._execute_command({"type": command_type})
+    assert result["message"] == "Command requires a string type and object params"
+
+
+def test_handshake_reports_commands_and_versions(script_module):
+    info = make_instance(script_module)._get_script_info()
+    assert set(info["capabilities"]) == set(script_module.CORE_COMMANDS) | set(script_module.INTEGRATION_COMMANDS)
+    assert {"start_playback", "stop_playback", "set_current_song_time", "get_browser_tree"} <= set(info["capabilities"])
     from MCP_Server.remote_script_install import EXPECTED_REMOTE_SCRIPT_VERSION
     assert info["script_version"] == EXPECTED_REMOTE_SCRIPT_VERSION
     assert info["protocol_version"] == 1

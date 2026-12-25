@@ -43,52 +43,60 @@ EXPECTED_COMMAND_ERRORS = (ValueError, IndexError)
 SCRIPT_VERSION = "1.9.0"
 PROTOCOL_VERSION = 1
 
-SCRIPT_CAPABILITIES = [
-    "get_locators",
-    "get_target_identity",
-    "get_script_info",
-    "get_session_info",
-    "get_track_info",
-    "create_midi_track",
-    "create_audio_track",
-    "set_track_name",
-    "create_clip",
-    "create_audio_clip",
-    "add_notes_to_clip",
-    "clear_notes_from_clip",
-    "set_clip_name",
-    "set_arrangement_clip_name",
-    "set_tempo",
-    "fire_clip",
-    "stop_clip",
-    "delete_clip",
-    "start_playback",
-    "stop_playback",
-    "load_instrument_or_effect",
-    "load_browser_item",
-    "switch_to_arrangement_view",
-    "set_current_song_time",
-    "duplicate_session_clip_to_arrangement",
-    "map_rack_magnitude",
-    "inspect_rack",
-    "create_locator",
-    "get_browser_item",
-    "get_browser_categories",
-    "get_browser_items",
-    "get_browser_tree",
-    "get_browser_items_at_path",
-    "get_arrangement_clips",
-    "get_clip_notes",
-    "get_device_parameters",
-    "get_session_snapshot",
-    "drain_passive_events",
-    "set_device_parameter",
-]
+# Commands whose handlers take named arguments:
+# name -> (method, mutating, ((param, default), ...)). Arguments are passed in order.
+CORE_COMMANDS = {
+    "get_script_info": ("_get_script_info", False, ()),
+    "get_session_info": ("_get_session_info", False, ()),
+    "get_track_info": ("_get_track_info", False, (("track_index", 0),)),
+    "create_midi_track": ("_create_midi_track", True, (("index", -1),)),
+    "create_audio_track": ("_create_audio_track", True, (("index", -1),)),
+    "set_track_name": ("_set_track_name", True, (("track_index", 0), ("name", ""))),
+    "create_clip": ("_create_clip", True, (("track_index", 0), ("clip_index", 0), ("length", 4.0))),
+    "create_audio_clip": ("_create_audio_clip", True, (("track_index", 0), ("clip_index", 0), ("path", ""))),
+    "add_notes_to_clip": ("_add_notes_to_clip", True, (("track_index", 0), ("clip_index", 0), ("notes", []))),
+    "clear_notes_from_clip": ("_clear_notes_from_clip", True, (("track_index", 0), ("clip_index", 0))),
+    "set_clip_name": ("_set_clip_name", True, (("track_index", 0), ("clip_index", 0), ("name", ""))),
+    "set_arrangement_clip_name": ("_set_arrangement_clip_name", True,
+                                  (("track_index", 0), ("clip_index", 0), ("name", ""))),
+    "set_tempo": ("_set_tempo", True, (("tempo", 120.0),)),
+    "fire_clip": ("_fire_clip", True, (("track_index", 0), ("clip_index", 0))),
+    "stop_clip": ("_stop_clip", True, (("track_index", 0), ("clip_index", 0))),
+    "delete_clip": ("_delete_clip", True, (("track_index", 0), ("clip_index", 0))),
+    "start_playback": ("_start_playback", True, ()),
+    "stop_playback": ("_stop_playback", True, ()),
+    "load_instrument_or_effect": ("_load_instrument_or_effect", True, (("track_index", 0), ("uri", ""))),
+    "load_browser_item": ("_load_browser_item", True, (("track_index", 0), ("item_uri", ""))),
+    "set_device_parameter": ("_set_device_parameter", True,
+                             (("track_index", 0), ("device_index", 0), ("parameter_index", 0), ("value", 0.0))),
+    "map_rack_magnitude": ("_map_rack_magnitude", True,
+                           (("track_index", 0), ("device_index", 0), ("macro_name", "Magnitude"))),
+    "inspect_rack": ("_inspect_rack", False, (("track_index", 0), ("device_index", 0))),
+
+    "switch_to_arrangement_view": ("_switch_to_arrangement_view", True, ()),
+    "set_current_song_time": ("_set_current_song_time", True, (("time", 0.0),)),
+    "duplicate_session_clip_to_arrangement": ("_duplicate_session_clip_to_arrangement", True,
+                                              (("track_index", 0), ("clip_index", 0), ("destination_time", 0.0))),
+    "create_locator": ("_create_locator", True, (("name", ""), ("time", 0.0))),
+    "get_arrangement_clips": ("_get_arrangement_clips", False, (("track_index", 0),)),
+
+    "get_browser_item": ("_get_browser_item", False, (("uri", None), ("path", None))),
+    "get_browser_tree": ("get_browser_tree", False, (("category_type", "all"),)),
+    "get_browser_items_at_path": ("get_browser_items_at_path", False, (("path", ""),)),
+
+    "get_clip_notes": ("_get_clip_notes", False, (("track_index", 0), ("clip_index", 0))),
+    "get_device_parameters": ("_get_device_parameters", False, (("track_index", 0), ("device_index", 0))),
+    "get_session_snapshot": ("_get_session_snapshot", False, (("include_notes", True), ("include_params", True))),
+    "drain_passive_events": ("_drain_passive_events", False, ()),
+}
 
 ROUTING_FIELDS = (("input_type", "input_routing_type"), ("input_channel", "input_routing_channel"),
                   ("output_type", "output_routing_type"), ("output_channel", "output_routing_channel"))
 
+# Commands whose handlers take the whole params object: name -> (method, mutating).
 INTEGRATION_COMMANDS = {
+    "get_locators": ("_get_locators", False),
+    "get_target_identity": ("_get_target_identity", False),
     "get_transport": ("_cmd_get_transport", False),
     "set_song_settings": ("_cmd_set_song_settings", True),
     "jump_to_cue": ("_cmd_jump_to_cue", True),
@@ -113,7 +121,9 @@ INTEGRATION_COMMANDS = {
     "get_mixer_state": ("_cmd_get_mixer_state", False),
     "set_track_mixer": ("_cmd_set_track_mixer", True),
 }
-SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
+
+# Derived, so the script can't advertise a command it has no entry for.
+SCRIPT_CAPABILITIES = sorted(CORE_COMMANDS) + sorted(INTEGRATION_COMMANDS)
 
 # Queue bounds limit the work accepted and executed during one Live callback.
 MAX_PENDING_COMMANDS = 64
@@ -875,8 +885,7 @@ class AbletonMCP(ControlSurface):
     def _is_mutating_command(self, command_type):
         if isinstance(command_type, str) and command_type in INTEGRATION_COMMANDS:
             return INTEGRATION_COMMANDS[command_type][1]
-        return command_type in SCRIPT_CAPABILITIES and not (
-            command_type.startswith("get_") or command_type in ("inspect_rack", "drain_passive_events"))
+        return command_type in SCRIPT_CAPABILITIES and CORE_COMMANDS[command_type][1]
 
     def _execute_command(self, command):
         command_type = command.get("type") if isinstance(command, dict) else None
@@ -928,157 +937,10 @@ class AbletonMCP(ControlSurface):
             # Route the command to the appropriate handler
             if command_type in INTEGRATION_COMMANDS:
                 response["result"] = getattr(self, INTEGRATION_COMMANDS[command_type][0])(params)
-            elif command_type == "get_locators":
-                response["result"] = self._get_locators(params)
-            elif command_type == "get_target_identity":
-                response["result"] = self._get_target_identity(params)
-            elif command_type == "get_script_info":
-                response["result"] = self._get_script_info()
-            elif command_type == "get_session_info":
-                response["result"] = self._get_session_info()
-            elif command_type == "get_track_info":
-                track_index = params.get("track_index", 0)
-                response["result"] = self._get_track_info(track_index)
-            elif command_type == "create_midi_track":
-                index = params.get("index", -1)
-                response["result"] = self._create_midi_track(index)
-            elif command_type == "create_audio_track":
-                index = params.get("index", -1)
-                response["result"] = self._create_audio_track(index)
-            elif command_type == "set_track_name":
-                track_index = params.get("track_index", 0)
-                name = params.get("name", "")
-                response["result"] = self._set_track_name(track_index, name)
-            elif command_type == "create_clip":
-                track_index = params.get("track_index", 0)
-                clip_index = params.get("clip_index", 0)
-                length = params.get("length", 4.0)
-                response["result"] = self._create_clip(track_index, clip_index, length)
-            elif command_type == "create_audio_clip":
-                track_index = params.get("track_index", 0)
-                clip_index = params.get("clip_index", 0)
-                path = params.get("path", "")
-                response["result"] = self._create_audio_clip(track_index, clip_index, path)
-            elif command_type == "add_notes_to_clip":
-                track_index = params.get("track_index", 0)
-                clip_index = params.get("clip_index", 0)
-                notes = params.get("notes", [])
-                response["result"] = self._add_notes_to_clip(track_index, clip_index, notes)
-            elif command_type == "clear_notes_from_clip":
-                track_index = params.get("track_index", 0)
-                clip_index = params.get("clip_index", 0)
-                response["result"] = self._clear_notes_from_clip(track_index, clip_index)
-            elif command_type == "set_clip_name":
-                track_index = params.get("track_index", 0)
-                clip_index = params.get("clip_index", 0)
-                name = params.get("name", "")
-                response["result"] = self._set_clip_name(track_index, clip_index, name)
-            elif command_type == "set_arrangement_clip_name":
-                track_index = params.get("track_index", 0)
-                clip_index = params.get("clip_index", 0)
-                name = params.get("name", "")
-                response["result"] = self._set_arrangement_clip_name(track_index, clip_index, name)
-            elif command_type == "set_tempo":
-                tempo = params.get("tempo", 120.0)
-                response["result"] = self._set_tempo(tempo)
-            elif command_type == "fire_clip":
-                track_index = params.get("track_index", 0)
-                clip_index = params.get("clip_index", 0)
-                response["result"] = self._fire_clip(track_index, clip_index)
-            elif command_type == "stop_clip":
-                track_index = params.get("track_index", 0)
-                clip_index = params.get("clip_index", 0)
-                response["result"] = self._stop_clip(track_index, clip_index)
-            elif command_type == "delete_clip":
-                track_index = params.get("track_index", 0)
-                clip_index = params.get("clip_index", 0)
-                response["result"] = self._delete_clip(track_index, clip_index)
-            elif command_type == "start_playback":
-                response["result"] = self._start_playback()
-            elif command_type == "stop_playback":
-                response["result"] = self._stop_playback()
-            elif command_type == "load_instrument_or_effect":
-                track_index = params.get("track_index", 0)
-                uri = params.get("uri", "")
-                response["result"] = self._load_instrument_or_effect(track_index, uri)
-            elif command_type == "load_browser_item":
-                track_index = params.get("track_index", 0)
-                item_uri = params.get("item_uri", "")
-                response["result"] = self._load_browser_item(track_index, item_uri)
-            # ── Arrangement view commands ──────────────────────────────
-            elif command_type == "switch_to_arrangement_view":
-                response["result"] = self._switch_to_arrangement_view()
-            elif command_type == "set_current_song_time":
-                time_val = params.get("time", 0.0)
-                response["result"] = self._set_current_song_time(time_val)
-            elif command_type == "duplicate_session_clip_to_arrangement":
-                track_index = params.get("track_index", 0)
-                clip_index = params.get("clip_index", 0)
-                destination_time = params.get("destination_time", 0.0)
-                response["result"] = self._duplicate_session_clip_to_arrangement(
-                    track_index, clip_index, destination_time)
-            elif command_type == "map_rack_magnitude":
-                track_index = params.get("track_index", 0)
-                device_index = params.get("device_index", 0)
-                macro_name = params.get("macro_name", "Magnitude")
-                response["result"] = self._map_rack_magnitude(
-                    track_index, device_index, macro_name)
-            elif command_type == "inspect_rack":
-                track_index = params.get("track_index", 0)
-                device_index = params.get("device_index", 0)
-                response["result"] = self._inspect_rack(track_index, device_index)
-            elif command_type == "create_locator":
-                name = params.get("name", "")
-                time_val = params.get("time", 0.0)
-                response["result"] = self._create_locator(name, time_val)
-
-            elif command_type == "get_browser_item":
-                uri = params.get("uri", None)
-                path = params.get("path", None)
-                response["result"] = self._get_browser_item(uri, path)
-            elif command_type == "get_browser_categories":
-                category_type = params.get("category_type", "all")
-                response["result"] = self._get_browser_categories(category_type)
-            elif command_type == "get_browser_items":
-                path = params.get("path", "")
-                item_type = params.get("item_type", "all")
-                response["result"] = self._get_browser_items(path, item_type)
-            # Add the new browser commands
-            elif command_type == "get_browser_tree":
-                category_type = params.get("category_type", "all")
-                response["result"] = self.get_browser_tree(category_type)
-            elif command_type == "get_browser_items_at_path":
-                path = params.get("path", "")
-                response["result"] = self.get_browser_items_at_path(path)
-            # Read-only arrangement command
-            elif command_type == "get_arrangement_clips":
-                track_index = params.get("track_index", 0)
-                response["result"] = self._get_arrangement_clips(track_index)
-            # Dataset / state-snapshot reads
-            elif command_type == "get_clip_notes":
-                track_index = params.get("track_index", 0)
-                clip_index = params.get("clip_index", 0)
-                response["result"] = self._get_clip_notes(track_index, clip_index)
-            elif command_type == "get_device_parameters":
-                track_index = params.get("track_index", 0)
-                device_index = params.get("device_index", 0)
-                response["result"] = self._get_device_parameters(track_index, device_index)
-            elif command_type == "get_session_snapshot":
-                include_notes = params.get("include_notes", True)
-                include_params = params.get("include_params", True)
-                response["result"] = self._get_session_snapshot(
-                    include_notes=include_notes,
-                    include_params=include_params,
-                )
-            elif command_type == "drain_passive_events":
-                response["result"] = self._drain_passive_events()
-            elif command_type == "set_device_parameter":
-                response["result"] = self._set_device_parameter(
-                    params.get("track_index", 0),
-                    params.get("device_index", 0),
-                    params.get("parameter_index", 0),
-                    params.get("value", 0.0),
-                )
+            elif command_type in CORE_COMMANDS:
+                method, _, arguments = CORE_COMMANDS[command_type]
+                response["result"] = getattr(self, method)(
+                    *[params.get(name, default) for name, default in arguments])
             else:
                 response["status"] = "error"
                 response["message"] = "Unknown command: " + command_type
