@@ -802,7 +802,8 @@ def add_notes_to_clip(
 
     The result reports api_used: "add_new_notes" (all fields stored) or
     "set_notes" (old Live; probability/velocity_deviation/release_velocity
-    are dropped and listed as ignored).
+    are dropped and listed as ignored). Notes that start at or after the clip
+    end are still sent to Live, but the result warns that they may not play.
 
     Parameters:
     - track_index: The index of the track containing the clip
@@ -838,6 +839,13 @@ def _format_add_notes_result(result, notes, track_index: int, clip_index: int) -
         text += (
             ". Warning: this Live version only supports the legacy set_notes API; "
             f"these fields were not stored: {', '.join(ignored)}"
+        )
+    late = result.get("notes_after_clip_end")
+    if late:
+        text += (
+            f". Warning: {late} note(s) start at or after the clip end "
+            f"(beat {result.get('clip_end', '?')}), so they may not play "
+            "unless the clip is extended"
         )
     return text
 

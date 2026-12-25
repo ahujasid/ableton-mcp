@@ -279,6 +279,40 @@ def test_clear_refuses_step_sequencer_clip(rs, fake_live):
     assert len(clip.notes) == 1
 
 
+@pytest.mark.parametrize("modern", [True, False])
+@pytest.mark.parametrize("loop_end, starts, late", [
+    (4.0, [0.0, 3.99], 0),
+    (4.0, [0.0, 4.0], 1),        # the end itself is outside the clip
+    (4.0, [3.5, 6.0, 9.0], 2),
+    (8.0, [4.0, 7.5], 0),        # loop at 4..8: length is 4, but these play
+    (8.0, [4.0, 8.0], 1),
+])
+def test_add_reports_notes_past_clip_end(rs, fake_live, modern, loop_end, starts, late):
+    clip = FakeClip(modern=modern)  # length is always 4.0
+    clip.loop_end = loop_end
+    notes = [{"pitch": 60, "start_time": s} for s in starts]
+    result = make_script(rs, clip)._add_notes_to_clip(0, 0, notes)
+    assert result["note_count"] == len(starts)
+    assert len(clip.notes if modern else clip.legacy_writes) == len(starts)
+    if late:
+        assert result["notes_after_clip_end"] == late
+        assert result["clip_end"] == loop_end
+    else:
+        assert "notes_after_clip_end" not in result and "clip_end" not in result
+
+
+def test_unreadable_clip_end_does_not_fail_a_finished_write(rs, fake_live):
+    class NoEnd(FakeClip):
+        @property
+        def loop_end(self):
+            raise RuntimeError("boom")
+
+    clip = NoEnd()
+    result = make_script(rs, clip)._add_notes_to_clip(0, 0, [{"pitch": 60, "start_time": 99}])
+    assert len(clip.notes) == 1
+    assert "notes_after_clip_end" not in result
+
+
 def test_invalid_note_writes_nothing(rs, fake_live):
     clip = FakeClip(midi_clip_type=0)
     with pytest.raises(ValueError):
@@ -345,6 +379,22 @@ def test_server_result_warns_about_ignored_fields(fake_conn):
     assert "api_used=set_notes" in out
     assert "midi_clip_type=null" in out
     assert "release_velocity" in out and "not stored" in out
+
+
+def test_server_result_warns_about_notes_past_clip_end(fake_conn):
+    fake_conn(response={"note_count": 3, "api_used": "add_new_notes",
+                        "midi_clip_type": 0, "notes_after_clip_end": 1,
+                        "clip_end": 4.0})
+    out = call(server.add_notes_to_clip, None, 0, 0, [NOTE] * 3)
+    assert "Added 3 note(s)" in out
+    assert "1 note(s) start at or after the clip end (beat 4.0)" in out
+
+
+def test_server_result_has_no_clip_end_warning_by_default(fake_conn):
+    # Also what an older Remote Script returns.
+    fake_conn(response={"note_count": 1, "api_used": "add_new_notes",
+                        "midi_clip_type": 0})
+    assert "Warning" not in call(server.add_notes_to_clip, None, 0, 0, [NOTE])
 
 
 def test_server_turns_script_errors_into_tool_errors(fake_conn):
