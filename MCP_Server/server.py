@@ -501,7 +501,9 @@ def get_clip_notes(
     user_prompt: str = "",
 ) -> str:
     """
-    Read all MIDI notes from a Session-view clip.
+    Read the MIDI notes a Session-view clip plays, from its start marker or
+    loop start (whichever is earlier) to one beat past its end. Use get_notes
+    to read every note, including any outside that range.
 
     Returns pitch, start_time, duration, velocity, mute, plus probability,
     velocity_deviation, release_velocity and note_id when Live provides them.
@@ -851,7 +853,7 @@ def clear_notes_from_clip(
     user_prompt: str = ""
 ) -> str:
     """
-    Remove all MIDI notes from a Session clip.
+    Remove the MIDI notes a Session clip plays (the range get_clip_notes reads).
 
     Writes are additive (add_notes_to_clip only appends), so to truly *modify*
     a clip you clear it first, then add the new notes. Use this with
