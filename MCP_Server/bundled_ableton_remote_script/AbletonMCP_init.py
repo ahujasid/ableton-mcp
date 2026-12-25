@@ -271,6 +271,32 @@ def load_safety_config():
     return validate_safety_config(json.loads(text))
 
 
+def safety_config_label():
+    """Name the policy file for error messages without expanding the home path."""
+    if os.environ.get("ABLETON_MCP_SAFETY_CONFIG"):
+        return "the file set by ABLETON_MCP_SAFETY_CONFIG"
+    return "~/.config/ableton-mcp/safety.json"
+
+
+def safety_refusal(cfg, category):
+    """Say which setting refused a category, and which settings would allow it."""
+    where = safety_config_label()
+    if cfg["read_only"]:
+        return "Safety policy refuses " + category + ": read_only is true in " + where
+    needed = {}
+    if not cfg["allow"][category]:
+        needed["allow"] = {category: True}
+    if cfg["saved_set_allow"].get(category) is False:
+        needed["saved_set_allow"] = {category: True}
+    message = "Safety policy refuses " + category
+    if "allow" not in needed:
+        message += " in saved or unknown sets"
+    message += ". To allow it, the user can set " + json.dumps(needed, sort_keys=True) + " in " + where
+    if len(needed) == 2:
+        message += " (saved_set_allow is needed unless Live reports the set as unsaved)"
+    return message + ". Ask the user before changing this file."
+
+
 _WAIT_FOR_TICK = object()
 
 
@@ -858,12 +884,12 @@ class AbletonMCP(ControlSurface):
             return
         category = category or next((c for c, names in SAFETY_COMMANDS.items() if command_type in names), "edit")
         if cfg["read_only"] or not cfg["allow"][category]:
-            raise CommandFailure("safety_refused", "Safety policy refuses " + category)
+            raise CommandFailure("safety_refused", safety_refusal(cfg, category))
         if cfg["saved_set_allow"].get(category) is False:
             # Unknown saved state is treated as saved, never as permission.
             path = getattr(self._song, "file_path", None)
             if path is None or path != "":
-                raise CommandFailure("safety_refused", "Safety policy refuses this operation in saved or unknown sets")
+                raise CommandFailure("safety_refused", safety_refusal(cfg, category))
 
 
     def _command_error_response(self, command_type, error):

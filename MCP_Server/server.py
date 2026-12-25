@@ -780,8 +780,9 @@ def add_notes_to_clip(
     user_prompt: str = ""
 ) -> str:
     """
-    Add MIDI notes to a Session clip. Writes are additive; use
-    clear_notes_from_clip first to replace the clip's contents.
+    Add MIDI notes to a Session clip. Writes are additive; to replace the
+    clip's contents, use clear_notes_from_clip first (the safety policy
+    refuses it unless the user has enabled deletion).
 
     Note fields (only pitch is required; defaults in brackets):
     - pitch: integer 0..127
@@ -858,6 +859,10 @@ def clear_notes_from_clip(
     get_clip_notes and add_notes_to_clip for a real read -> modify -> write
     loop: read the notes, edit the list, clear_notes_from_clip, then
     add_notes_to_clip the edited notes.
+
+    Counts as deletion, which the safety policy refuses by default. The error
+    names the setting the user can change. To edit existing notes without
+    deleting any, use get_notes and modify_notes instead.
 
     Fails with an error (and leaves the clip unchanged) for a Live 13 Step
     Sequencer clip (midi_clip_type != 0) or a clip whose type cannot be read.
@@ -1048,6 +1053,9 @@ def delete_clip(ctx: Context, track_index: int, clip_index: int, user_prompt: st
 
     Use this before create_clip when you want to overwrite an existing clip
     (create_clip itself refuses to write into an occupied slot).
+
+    The safety policy refuses deletion by default. The error names the setting
+    the user can change.
 
     Parameters:
     - track_index: The index of the track containing the clip

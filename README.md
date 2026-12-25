@@ -299,6 +299,21 @@ The system uses a simple JSON-based protocol over TCP sockets:
 - The tool is designed to work with Ableton's default devices and browser items
 - Always save your work before extensive experimentation
 
+### Allowing deletion
+
+Deletion is off by default, so `clear_notes_from_clip`, `delete_clip` and the delete actions of `edit_structure` are refused until you allow them. To turn them on, create `~/.config/ableton-mcp/safety.json`:
+
+```json
+{
+    "allow": { "delete": true },
+    "saved_set_allow": { "delete": true }
+}
+```
+
+`allow` is enough for a set that has never been saved. Sets saved to disk also need `saved_set_allow`, and so does any set if Live can't report whether it has been saved. The file is read on every command, so you don't need to restart Live.
+
+The same file can make the server read-only or block individual commands. See [Integration safety](docs/integration-safety.md) for all the options.
+
 ---
 
 ## Telemetry
