@@ -121,8 +121,8 @@ That's it — ask Claude to build something.
 
 The system consists of two main components:
 
-1. **Ableton Remote Script** (`Ableton_Remote_Script/__init__.py`) — a MIDI Remote Script for Ableton Live that creates a socket server to receive and execute commands
-2. **MCP Server** (`server.py`) — a Python server that implements the Model Context Protocol and connects to the Ableton Remote Script
+1. **Ableton Remote Script** (`AbletonMCP_Remote_Script/__init__.py`) — a MIDI Remote Script for Ableton Live that creates a socket server to receive and execute commands
+2. **MCP Server** (`MCP_Server/server.py`) — a Python server that implements the Model Context Protocol and connects to the Ableton Remote Script
 
 ---
 
@@ -131,7 +131,7 @@ The system consists of two main components:
 ### Prerequisites
 
 - **Ableton Live** 10 or newer
-- **Python** 3.8 or newer
+- **Python** 3.10 or newer
 - **uv** package manager
 
 If you're on Mac, please install uv as:
@@ -227,7 +227,7 @@ If you've moved your User Library, use its actual location (shown in Live under 
 
 The MCP server and Remote Script share a version handshake (`get_remote_script_info`). If they diverge, newer tools degrade gracefully until Live is restarted.
 
-Remote Script 1.7.2 routes both reads and writes through a bounded queue processed by Live's `update_display` callback on the main thread. It accepts at most 64 pending commands and processes up to eight per callback. Requests normally time out after 10 seconds; audio-file imports have 60 seconds. Commands cancelled or expired while pending are skipped. If an operation already started when its request times out, the error reports an unknown outcome: inspect Live's state before repeating a write. Disconnecting the control surface cancels pending requests and closes client sockets.
+The Remote Script routes both reads and writes through a bounded queue processed by Live's `update_display` callback on the main thread. It accepts at most 64 pending commands and processes up to eight per callback. Requests normally time out after 10 seconds; audio-file imports have 60 seconds. Commands cancelled or expired while pending are skipped. If an operation already started when its request times out, the error reports an unknown outcome: inspect Live's state before repeating a write. Disconnecting the control surface cancels pending requests and closes client sockets.
 
 `get_track_info`, `get_session_info`'s master track, and regular, return, and master tracks in `get_session_snapshot` include `output_meter_left`, `output_meter_right`, and `output_meter_level`. These are read-only values from the [Live Track API](https://docs.cycling74.com/apiref/lom/track/), in the range 0.0 to 1.0. Left/right values are momentary smoothed peaks for tracks with audio output; `output_meter_level` is the held peak for audio or MIDI output. Missing, unsupported, or invalid values are `null`, so unavailable meters are distinguishable from silence. These values are sampled on request; they do not measure rendered audio samples or provide continuous metering. The existing TCP request/response format and snapshot schema remain compatible.
 
@@ -255,6 +255,24 @@ Once the config file has been set on Claude, and the remote script is running in
 - Load instruments and effects from Ableton's browser
 - Add notes to MIDI clips
 - Change tempo and other session parameters
+
+### Tools
+
+| Area | Tools |
+|---|---|
+| **Session and tracks** | `get_session_info`, `get_track_info`, `get_tracks_overview`, `get_session_snapshot`, `create_midi_track`, `create_audio_track`, `set_track_name` |
+| **Structure** | `get_structure`, `edit_structure` (create, duplicate, rename or delete tracks, scenes and clips) |
+| **Clips and notes** | `create_clip`, `create_audio_clip`, `set_clip_name`, `delete_clip`, `add_notes_to_clip`, `clear_notes_from_clip`, `get_clip_notes`, `get_notes`, `modify_notes`, `preview_midi_transform` |
+| **Mixer and routing** | `get_mixer_state`, `set_track_mixer` (volume, pan, sends, mute, solo, arm), `get_track_routing`, `set_track_routing` |
+| **Devices** | `load_instrument_or_effect`, `load_drum_kit`, `get_device_parameters`, `set_device_parameter`, `get_device_chain`, `set_device_parameter_value`, `get_rack`, `set_rack_chain`, `get_simpler`, `edit_simpler` |
+| **Browser** | `get_browser_tree`, `get_browser_items_at_path`, `search_browser` |
+| **Playback and song settings** | `start_playback`, `stop_playback`, `fire_clip`, `stop_clip`, `stop_all_clips`, `set_tempo`, `get_transport`, `set_song_settings` |
+| **Arrangement** | `switch_to_arrangement_view`, `set_arrangement_time`, `get_arrangement_clips`, `set_arrangement_clip_name`, `duplicate_to_arrangement`, `check_arrangement_sync`, `create_locator`, `get_locators`, `jump_to_cue` |
+| **Audio** | `record_audio`, `analyze_audio` ([setup](#optional-audio-capture-and-analysis)), `analyze_audio_file` ([setup](#offline-analysis-and-midi-previews)) |
+| **Connection and targeting** | `get_remote_script_info`, `get_target_identity` |
+| **Dataset recording** ([opt-in](#telemetry)) | `set_dataset_consent`, `submit_intent`, `rate_last_action`, `prefer_candidate`, `reject_last_action`, `record_audition` |
+
+Deleting clips, notes, tracks and scenes is off by default. Some edits also need an ID from `get_target_identity` or a matching read tool, so they can't change the wrong track, clip or device. See [Integration safety](docs/integration-safety.md).
 
 ### Example Commands
 
