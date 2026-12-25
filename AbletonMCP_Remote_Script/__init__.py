@@ -2274,6 +2274,17 @@ class AbletonMCP(ControlSurface):
             }
             if ignored_fields:
                 result["ignored_fields"] = ignored_fields
+
+            # loop_end is the loop end of a looped clip and the clip end of an
+            # unlooped one. clip.length is a duration, so it would be wrong for
+            # clips that don't start at beat 0. The notes are already written:
+            # an unreadable end must not turn that into an error.
+            clip_end = self._safe_attr(clip, "loop_end", float, None)
+            if clip_end is not None:
+                late = sum(1 for s in specs if s["start_time"] >= clip_end)
+                if late:
+                    result["notes_after_clip_end"] = late
+                    result["clip_end"] = clip_end
             return result
         except Exception as e:
             self.log_message("Error adding notes to clip: " + str(e))
