@@ -2460,7 +2460,7 @@ class AbletonMCP(ControlSurface):
             raise
 
     def _clear_notes_from_clip(self, track_index, clip_index):
-        """Remove all MIDI notes from a Session clip.
+        """Remove the MIDI notes in the range that _notes_from_clip reads.
 
         Pairs with _add_notes_to_clip to make a real replace (clear, then add),
         which the write-only API otherwise can't do. Counts notes first so the
@@ -2487,29 +2487,29 @@ class AbletonMCP(ControlSurface):
 
             self._checked_midi_clip_type_for_write(clip)
 
-            length = clip.length
+            from_time, time_span = self._clip_note_range(clip)
 
             # Count existing notes for the report (best-effort; never fatal).
             cleared = 0
             try:
                 getter = getattr(clip, "get_notes_extended", None)
                 if getter is not None:
-                    cleared = len(list(getter(0, 128, 0.0, length)))
+                    cleared = len(list(getter(0, 128, from_time, time_span)))
                 else:
-                    cleared = len(list(clip.get_notes(0.0, 0, length, 128)))
+                    cleared = len(list(clip.get_notes(from_time, 0, time_span, 128)))
             except Exception:
                 cleared = 0
 
-            # Remove every note across the full pitch/time range. Prefer the
+            # Remove every pitch across that time range. Prefer the
             # modern API (Live 11+); fall back to the legacy signature. Argument
             # order mirrors the get/remove _extended family:
             #   remove_notes_extended(from_pitch, pitch_span, from_time, time_span)
             # vs the legacy remove_notes(from_time, from_pitch, time_span, pitch_span).
             remover = getattr(clip, "remove_notes_extended", None)
             if remover is not None:
-                remover(0, 128, 0.0, length)
+                remover(0, 128, from_time, time_span)
             else:
-                clip.remove_notes(0.0, 0, length, 128)
+                clip.remove_notes(from_time, 0, time_span, 128)
 
             return {
                 "track_index": track_index,
@@ -3358,6 +3358,21 @@ class AbletonMCP(ControlSurface):
         }
 
 
+    def _clip_note_range(self, clip):
+        """Return (from_time, time_span) in beats covering the notes a clip plays.
+
+        Note times are absolute clip times but clip.length is a duration, so
+        0..length misses notes when the clip doesn't start at beat 0. A looped
+        clip can also start playing before its loop, at the start marker. The
+        extra beat keeps notes placed just past the end visible.
+        """
+        start = self._safe_attr(clip, "loop_start", float, None)
+        end = self._safe_attr(clip, "loop_end", float, None)
+        if start is None or end is None or end <= start:
+            return 0.0, float(clip.length) + 1.0
+        start = min(start, self._safe_attr(clip, "start_marker", float, start))
+        return start, end - start + 1.0
+
     def _notes_from_clip(self, clip):
         """Extract MIDI notes from a clip (incl. MPE/expression when available)."""
         notes = []
@@ -3366,7 +3381,8 @@ class AbletonMCP(ControlSurface):
 
         if hasattr(clip, "get_notes_extended"):
             try:
-                raw = clip.get_notes_extended(0, 128, 0.0, float(clip.length) + 1.0)
+                from_time, time_span = self._clip_note_range(clip)
+                raw = clip.get_notes_extended(0, 128, from_time, time_span)
                 for n in raw:
                     entry = {
                         "pitch": int(getattr(n, "pitch", 0)),
@@ -3399,7 +3415,8 @@ class AbletonMCP(ControlSurface):
 
         if hasattr(clip, "get_notes"):
             try:
-                raw = clip.get_notes(0.0, 0, float(clip.length) + 1.0, 128)
+                from_time, time_span = self._clip_note_range(clip)
+                raw = clip.get_notes(from_time, 0, time_span, 128)
                 for n in raw:
                     notes.append({
                         "pitch": int(n[0]),

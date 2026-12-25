@@ -292,6 +292,60 @@ def test_add_refuses_audio_clip(rs, fake_live):
         make_script(rs, clip)._add_notes_to_clip(0, 0, [NOTE])
 
 
+class RangedClip(FakeClip):
+    """Honours the requested time range on both note APIs, as Live does."""
+
+    def __init__(self, starts, modern=True, **attrs):
+        FakeClip.__init__(self, modern=modern)
+        self.notes = [{"pitch": 60, "start_time": s, "duration": 0.25,
+                       "velocity": 100.0, "mute": False} for s in starts]
+        self.__dict__.update(attrs)
+        if modern:
+            self.get_notes_extended = lambda fp, ps, ft, ts: [
+                FakeNote(**n) for n in self._within(ft, ts)]
+            self.remove_notes_extended = lambda fp, ps, ft, ts: self._remove(ft, ts)
+        else:
+            self.get_notes_extended = self.remove_notes_extended = None
+
+    def _within(self, from_time, span):
+        return [n for n in self.notes if from_time <= n["start_time"] < from_time + span]
+
+    def _remove(self, from_time, span):
+        gone = self._within(from_time, span)
+        self.notes = [n for n in self.notes if n not in gone]
+
+    def get_notes(self, from_time, from_pitch, time_span, pitch_span):
+        return [(n["pitch"], n["start_time"], n["duration"], n["velocity"], n["mute"])
+                for n in self._within(from_time, time_span)]
+
+    def remove_notes(self, from_time, from_pitch, time_span, pitch_span):
+        self._remove(from_time, time_span)
+
+
+@pytest.mark.parametrize("modern", [True, False])
+@pytest.mark.parametrize("attrs, starts, played", [
+    # An ordinary clip: unchanged, including the extra beat past the end.
+    (dict(loop_start=0.0, loop_end=4.0, start_marker=0.0), [0.0, 3.5, 4.0, 6.0], [0.0, 3.5, 4.0]),
+    # Loop at 4..8: length is 4, but the notes are at 4..8.
+    (dict(loop_start=4.0, loop_end=8.0, start_marker=4.0), [1.0, 4.0, 5.5, 7.0], [4.0, 5.5, 7.0]),
+    # Plays from the start marker, then loops 4..8.
+    (dict(loop_start=4.0, loop_end=8.0, start_marker=2.0), [1.0, 2.0, 7.0], [2.0, 7.0]),
+    # Starts before beat 0.
+    (dict(loop_start=-2.0, loop_end=2.0, start_marker=-2.0), [-2.0, -0.5, 1.0], [-2.0, -0.5, 1.0]),
+    # Loop points can't be read: fall back to 0..length.
+    (dict(), [0.0, 3.5, 6.0], [0.0, 3.5]),
+])
+def test_read_and_clear_use_the_range_the_clip_plays(rs, modern, attrs, starts, played):
+    clip = RangedClip(starts, modern=modern, **attrs)
+    script = make_script(rs, clip)
+    read = script._get_clip_notes(0, 0)
+    assert [n["start_time"] for n in read["notes"]] == played
+    # Clearing removes exactly what reading showed, so clear + add replaces it.
+    assert script._clear_notes_from_clip(0, 0)["cleared_count"] == len(played)
+    assert [n["start_time"] for n in clip.notes] == [s for s in starts if s not in played]
+    assert script._get_clip_notes(0, 0)["notes"] == []
+
+
 def test_readers_flag_step_sequencer_clips(rs):
     clip = FakeClip(midi_clip_type=1)
     clip.notes = [dict(rs.normalize_note_specs([{"pitch": 60}])[0])]
