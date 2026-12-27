@@ -95,6 +95,85 @@ NOTE_GRIDS = ("None", "1/4", "1/8", "1/8T", "1/8+1/8T", "1/16", "1/16T", "1/16+1
 GAIN_PARAMETER = re.compile(r"gain|volume|output|drive|dry/wet|^mix$|level|makeup", re.I)
 # Application.View names for show / focus / hide
 MAIN_VIEWS = ("Session", "Arranger", "Browser", "Detail", "Detail/Clip", "Detail/DeviceChain")
+# Device-specific settings the parameter list doesn't show, by device kind:
+# kind, a property only that device has, [(option, LOM attribute, type, choices | range | list attribute, depends on)].
+# Types: list (choices from a device list property), enum, int, float, bool, ro (read-only).
+DEVICE_OPTIONS = [
+    ("Wavetable", "oscillator_wavetable_categories", [
+        ("osc1_category", "oscillator_1_wavetable_category", "list", "oscillator_wavetable_categories", None),
+        ("osc1_wavetable", "oscillator_1_wavetable_index", "list", "oscillator_1_wavetables", "osc1_category"),
+        ("osc2_category", "oscillator_2_wavetable_category", "list", "oscillator_wavetable_categories", None),
+        ("osc2_wavetable", "oscillator_2_wavetable_index", "list", "oscillator_2_wavetables", "osc2_category"),
+        ("osc1_effect_mode", "oscillator_1_effect_mode", "enum", ["None", "FM", "Classic", "Modern"], None),
+        ("osc2_effect_mode", "oscillator_2_effect_mode", "enum", ["None", "FM", "Classic", "Modern"], None),
+        ("filter_routing", "filter_routing", "enum", ["Serial", "Parallel", "Split"], None),
+        ("mono_poly", "mono_poly", "enum", ["Mono", "Poly"], None),
+        ("poly_voices", "poly_voices", "int", None, None),
+        ("unison_mode", "unison_mode", "enum", ["None", "Classic", "Shimmer", "Noise", "Phase Sync",
+                                                "Position Spread", "Random Note"], None),
+        ("unison_voices", "unison_voice_count", "int", None, None),
+    ]),
+    ("Drift", "voice_mode_list", [
+        ("voice_mode", "voice_mode_index", "list", "voice_mode_list", None),
+        ("voice_count", "voice_count_index", "list", "voice_count_list", None),
+        ("pitch_bend_range", "pitch_bend_range", "int", (0, 48), None),
+        ("mod_filter_source_1", "mod_matrix_filter_source_1_index", "list", "mod_matrix_filter_source_1_list", None),
+        ("mod_filter_source_2", "mod_matrix_filter_source_2_index", "list", "mod_matrix_filter_source_2_list", None),
+        ("mod_pitch_source_1", "mod_matrix_pitch_source_1_index", "list", "mod_matrix_pitch_source_1_list", None),
+        ("mod_pitch_source_2", "mod_matrix_pitch_source_2_index", "list", "mod_matrix_pitch_source_2_list", None),
+        ("mod_shape_source", "mod_matrix_shape_source_index", "list", "mod_matrix_shape_source_list", None),
+        ("mod_lfo_source", "mod_matrix_lfo_source_index", "list", "mod_matrix_lfo_source_list", None),
+        ("mod_source_1", "mod_matrix_source_1_index", "list", "mod_matrix_source_1_list", None),
+        ("mod_target_1", "mod_matrix_target_1_index", "list", "mod_matrix_target_1_list", None),
+        ("mod_source_2", "mod_matrix_source_2_index", "list", "mod_matrix_source_2_list", None),
+        ("mod_target_2", "mod_matrix_target_2_index", "list", "mod_matrix_target_2_list", None),
+        ("mod_source_3", "mod_matrix_source_3_index", "list", "mod_matrix_source_3_list", None),
+        ("mod_target_3", "mod_matrix_target_3_index", "list", "mod_matrix_target_3_list", None),
+    ]),
+    ("Meld", "selected_engine", [
+        ("selected_engine", "selected_engine", "enum", ["A", "B"], None),
+        ("unison_voices", "unison_voices", "enum", ["Off", "2", "3", "4"], None),
+        ("mono_poly", "mono_poly", "enum", ["Mono", "Poly"], None),
+        ("poly_voices", "poly_voices", "enum", ["2", "3", "4", "5", "6", "8", "12"], None),
+    ]),
+    ("Roar", "routing_mode_list", [
+        ("routing_mode", "routing_mode_index", "list", "routing_mode_list", None),
+        ("env_listen", "env_listen", "bool", None, None),
+    ]),
+    ("Hybrid Reverb", "ir_category_list", [
+        ("ir_category", "ir_category_index", "list", "ir_category_list", None),
+        ("ir_file", "ir_file_index", "list", "ir_file_list", "ir_category"),
+        ("ir_attack_time", "ir_attack_time", "float", None, None),
+        ("ir_decay_time", "ir_decay_time", "float", None, None),
+        ("ir_size", "ir_size_factor", "float", (0.0, 1.0), None),
+        ("ir_time_shaping", "ir_time_shaping_on", "bool", None, None),
+    ]),
+    ("Spectral Resonator", "frequency_dial_mode", [
+        ("frequency_dial_mode", "frequency_dial_mode", "enum", ["Hertz", "MIDI"], None),
+        ("midi_gate", "midi_gate", "enum", ["Off", "On"], None),
+        ("mod_mode", "mod_mode", "enum", ["None", "Chorus", "Wander", "Granular"], None),
+        ("mono_poly", "mono_poly", "enum", ["Mono", "Poly"], None),
+        ("pitch_mode", "pitch_mode", "enum", ["Internal", "MIDI"], None),
+        ("pitch_bend_range", "pitch_bend_range", "int", (0, 48), None),
+        ("polyphony", "polyphony", "enum", ["2", "4", "8", "16"], None),
+    ]),
+    ("Shifter", "pitch_mode_index", [
+        ("pitch_mode", "pitch_mode_index", "enum", ["Internal", "MIDI"], None),
+        ("pitch_bend_range", "pitch_bend_range", "int", (0, 48), None),
+    ]),
+    ("EQ Eight", "oversample", [
+        ("global_mode", "global_mode", "enum", ["Stereo", "L/R", "M/S"], None),
+        ("edit_mode", "edit_mode", "int", (0, 1), None),
+        ("oversample", "oversample", "bool", None, None),
+        ("selected_band", "view.selected_band", "int", (0, 7), None),
+    ]),
+    ("Looper", "record_length_list", [
+        ("record_length", "record_length_index", "list", "record_length_list", None),
+        ("overdub_after_record", "overdub_after_record", "bool", None, None),
+        ("loop_length", "loop_length", "ro", None, None),
+        ("tempo", "tempo", "ro", None, None),
+    ]),
+]
 ROUTING_FIELDS = (("input_type", "input_routing_type"), ("input_channel", "input_routing_channel"),
                   ("output_type", "output_routing_type"), ("output_channel", "output_routing_channel"))
 
@@ -163,6 +242,8 @@ INTEGRATION_COMMANDS = {
     "get_signal_path": ("_cmd_get_signal_path", False),
     "get_view": ("_cmd_get_view", False),
     "set_view": ("_cmd_set_view", True),
+    "get_device_options": ("_cmd_get_device_options", False),
+    "set_device_options": ("_cmd_set_device_options", True),
 }
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -3216,6 +3297,130 @@ class AbletonMCP(ControlSurface):
             if wrong: raise CommandFailure("readback_mismatch", "Live did not apply: " + ", ".join(wrong))
             return current
         return DeferredOperation(report)
+
+    # ── Device options ───────────────────────────────────────────────────────
+
+    @staticmethod
+    def _options_kind(device):
+        for kind, sentinel, options in DEVICE_OPTIONS:
+            try:
+                if hasattr(device, sentinel): return kind, options
+            except (AttributeError, RuntimeError):
+                pass
+        return None, ()
+
+    @staticmethod
+    def _option_owner(device, attr):
+        parts = attr.split(".")
+        for part in parts[:-1]: device = getattr(device, part)
+        return device, parts[-1]
+
+    @staticmethod
+    def _option_choice(value, choices, name):
+        """A choice by label first (some labels carry leading spaces), then by index. When the labels
+        are numbers (Meld's voices "2", "3", "4"..., maybe with "Off"), an integer is a label, never an index."""
+        labels = [str(choice).strip().lower() for choice in choices]
+        if isinstance(value, bool): value = None
+        if isinstance(value, int) and all(label.isdigit() or label == "off" for label in labels): value = str(value)
+        if isinstance(value, str) and value.strip().lower() in labels: return labels.index(value.strip().lower())
+        if isinstance(value, int) and 0 <= value < len(choices): return value
+        raise ValueError("%s: choose one of %s" % (name, ", ".join(str(c).strip() for c in choices[:64])))
+
+    def _option_value(self, device, spec, value):
+        name, attr, kind, extra, _ = spec
+        if kind == "ro": raise ValueError(name + " is read-only")
+        if kind == "bool":
+            if type(value) is not bool: raise ValueError(name + " must be boolean")
+            return value
+        if kind == "list": return self._option_choice(value, list(getattr(device, extra)), name)
+        if kind == "enum": return self._option_choice(value, extra, name)
+        number = finite_number(value, name, *(extra or (-1e6, 1e6)))
+        if kind == "int":
+            if number != int(number): raise ValueError(name + " must be an integer")
+            return int(number)
+        return number
+
+    def _option_record(self, device, spec):
+        name, attr, kind, extra, _ = spec
+        owner, key = self._option_owner(device, attr)
+        raw = getattr(owner, key)
+        if kind == "bool": return {"value": bool(raw)}
+        if kind in ("float", "ro"): return dict({"value": float(raw)}, **({"range": list(extra)} if extra else {}))
+        out = {"value": int(raw)}
+        if kind in ("list", "enum"):
+            choices = [str(c).strip() for c in (getattr(device, extra) if kind == "list" else extra)]
+            out.update(label=choices[out["value"]] if 0 <= out["value"] < len(choices) else None, choices=choices[:256])
+        elif extra:
+            out["range"] = list(extra)
+        return out
+
+    def _options_record(self, device, path):
+        kind, options = self._options_kind(device)
+        out = self._target_record(device, device_path=path, name=str(device.name), kind=kind, options={})
+        for spec in options:
+            try: out["options"][spec[0]] = self._option_record(device, spec)
+            except (AttributeError, RuntimeError, TypeError, ValueError) as error:
+                out["options"][spec[0]] = None
+                out.setdefault("unavailable", {})[spec[0]] = str(error)
+        return out
+
+    def _cmd_get_device_options(self, params):
+        if set(params) - DEVICE_SELECTOR_FIELDS: raise ValueError("Unknown device field")
+        _, device, path = self._resolve_device(params)
+        if self._options_kind(device)[0] is None:
+            raise ValueError("No device-specific options for this device; kinds: " + ", ".join(k for k, _, _ in DEVICE_OPTIONS))
+        return self._options_record(device, path)
+
+    def _cmd_set_device_options(self, params):
+        """Set device options by name. An option whose list depends on another set in the
+        same call (a wavetable after its category) is written on the next tick."""
+        if set(params) - DEVICE_SELECTOR_FIELDS - {"options"}: raise ValueError("Unknown device field")
+        _, device, path = self._resolve_device(params, True)
+        kind, options = self._options_kind(device)
+        if kind is None: raise ValueError("No device-specific options for this device")
+        wanted = params.get("options")
+        if not isinstance(wanted, dict) or not wanted: raise ValueError("options must be an object of {option: value}")
+        specs = dict((spec[0], spec) for spec in options)
+        unknown = sorted(set(wanted) - set(specs))
+        if unknown: raise ValueError("Unknown %s options %s; options: %s" % (kind, ", ".join(unknown), ", ".join(specs)))
+        now, later = [], [specs[n] for n in wanted if specs[n][4] in wanted]
+        for name in wanted:
+            if specs[name] not in later: now.append((specs[name], self._option_value(device, specs[name], wanted[name])))
+            elif isinstance(wanted[name], bool) or not isinstance(wanted[name], (str, int)):
+                raise ValueError(name + " must be a label or an index")
+        before = []
+        for spec in [s for s, _ in now] + later:
+            owner, key = self._option_owner(device, spec[1])
+            before.append((owner, key, getattr(owner, key)))
+        def restore():
+            for owner, key, value in before:
+                try: setattr(owner, key, value)
+                except (AttributeError, RuntimeError, TypeError, ValueError): pass
+        try:
+            for spec, value in now:
+                owner, key = self._option_owner(device, spec[1])
+                setattr(owner, key, value)
+        except Exception:
+            restore()
+            raise
+        state = {"later_written": not later}
+        def step():
+            if not state["later_written"]:
+                for spec in later:
+                    owner, key = self._option_owner(device, spec[1])
+                    setattr(owner, key, self._option_value(device, spec, wanted[spec[0]]))
+                state["later_written"] = True
+                return _WAIT_FOR_TICK
+            record = self._options_record(device, path)
+            wrong = []
+            for name, value in wanted.items():
+                got = record["options"].get(name) or {}
+                if "value" not in got or not values_equal(got["value"], self._option_value(device, specs[name], value)): wrong.append(name)
+            if wrong: raise CommandFailure("readback_mismatch", "Live did not apply: " + ", ".join(wrong))
+            return record
+        def cleanup(failed):
+            if failed: restore()
+        return DeferredOperation(step, cleanup)
 
     def _cmd_get_mixer_state(self, params):
         track, kind, index = self._resolve_track(params)
