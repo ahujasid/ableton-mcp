@@ -76,6 +76,9 @@ TOOL_DESCRIPTIONS = {
     "looper_transport": (True, "Looper record / overdub / play / stop (makes sound; playback safety category). params: track_index, target_id, device_path, device_id, action. Returns Looper's state, loop length (known once recording stops) and tempo, read on the next tick: Looper's own quantization decides when the action lands, so state may not have changed yet (requested says what was asked). Looper's default Tempo Control sets the song tempo from the first recording."),
     "looper_edit": (True, 'Looper undo (since the last overdub), double_speed, half_speed, double_length, half_length, or export (export_track_index + export_track_id + export_clip_index: an empty slot on a non-frozen audio track). params: track_index, target_id, device_path, device_id, action. Export is verified to make a clip.'),
     "clear_looper": (True, 'Erase everything Looper has recorded. params: track_index, target_id, device_path, device_id. Delete safety category.'),
+    "get_take_lanes": (False, "A track's take lanes (Arrangement comping) with identities and the clips on each. params: track_index, optional target_id (regular tracks only)."),
+    "create_take_lane": (True, "Add a take lane to a regular track, optionally named (non-empty). params: track_index, target_id, optional name. Live's API can't delete take lanes (undo removes one). Structure safety category. named_in_separate_undo_step: true means Live listed the lane a tick late, so undo takes two steps."),
+    "set_take_lane": (True, 'Rename a take lane. params: track_index, target_id, take_lane_index, take_lane_id, name.'),
 }
 
 

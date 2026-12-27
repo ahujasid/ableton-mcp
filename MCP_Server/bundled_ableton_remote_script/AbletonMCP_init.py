@@ -252,6 +252,9 @@ INTEGRATION_COMMANDS = {
     "looper_transport": ("_cmd_looper_transport", True),
     "looper_edit": ("_cmd_looper_edit", True),
     "clear_looper": ("_cmd_clear_looper", True),
+    "get_take_lanes": ("_cmd_get_take_lanes", False),
+    "create_take_lane": ("_cmd_create_take_lane", True),
+    "set_take_lane": ("_cmd_set_take_lane", True),
 }
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -391,7 +394,7 @@ SAFETY_COMMANDS = {
     "playback": set(("start_playback", "stop_playback", "fire_clip", "stop_clip", "fire_scene", "stop_all_clips", "jump_to_cue", "back_to_arrangement", "looper_transport")),
     "mixer": set(("set_track_mixer", "set_rack_chain")),
     "routing": set(("set_track_routing", "set_track_monitoring", "set_device_routing")),
-    "structure": set(("create_midi_track", "create_audio_track", "create_clip", "create_audio_clip", "duplicate_track", "create_return_track", "create_scene", "duplicate_scene", "move_device", "load_browser_item", "load_instrument_or_effect", "map_rack_magnitude", "duplicate_session_clip_to_arrangement", "insert_device", "insert_rack_chain", "copy_drum_pad", "capture_midi", "create_arrangement_clip")),
+    "structure": set(("create_midi_track", "create_audio_track", "create_clip", "create_audio_clip", "duplicate_track", "create_return_track", "create_scene", "duplicate_scene", "move_device", "load_browser_item", "load_instrument_or_effect", "map_rack_magnitude", "duplicate_session_clip_to_arrangement", "insert_device", "insert_rack_chain", "copy_drum_pad", "capture_midi", "create_arrangement_clip", "create_take_lane")),
     "undo": set(("undo", "redo")),
 }
 
@@ -3566,6 +3569,68 @@ class AbletonMCP(ControlSurface):
         device, path = self._looper(params, True)
         device.clear()
         return DeferredOperation(lambda: self._looper_record(device, path, action="clear"))
+
+    # ── Take lanes ───────────────────────────────────────────────────────────
+
+    def _take_lane_records(self, track):
+        out = []
+        for index, lane in enumerate(list(track.take_lanes)[:64]):
+            clips = [dict(self._target_record(c), name=str(c.name), start_time=float(c.start_time), length=float(c.length)) for c in list(lane.arrangement_clips)[:256]]
+            out.append(self._target_record(lane, take_lane_index=index, name=str(lane.name), clips=clips))
+        return out
+
+    def _take_lane_track(self, params, writing):
+        track, kind, index = self._resolve_track(params, writing)
+        if kind != "track": raise ValueError("Take lanes are on regular tracks")
+        try: track.take_lanes
+        except AttributeError: raise ValueError("This Live has no take lanes (Live 12.2+)")
+        return track, index
+
+    def _cmd_get_take_lanes(self, params):
+        if set(params) - {"track_index", "track_type", "target_id"}: raise ValueError("Unknown take lane field")
+        track, index = self._take_lane_track(params, False)
+        return self._target_record(track, track_index=index, take_lanes=self._take_lane_records(track))
+
+    def _cmd_create_take_lane(self, params):
+        """Add a take lane, optionally named. Live's API can't delete take lanes: undo removes one."""
+        if set(params) - {"track_index", "track_type", "target_id", "expected_track_name", "name"}: raise ValueError("Unknown take lane field")
+        track, index = self._take_lane_track(params, True)
+        name = params.get("name")
+        if name is not None and (not isinstance(name, str) or not name or len(name) > 256): raise ValueError("name must be a non-empty string of at most 256 characters")
+        before = list(track.take_lanes)
+        track.create_take_lane()
+        state = {}
+        # Name it in the same tick when Live already lists the lane: a write a tick later is its own undo step.
+        fresh = [lane for lane in track.take_lanes if not any(same_live_object(lane, old) for old in before)]
+        if name is not None and len(fresh) == 1:
+            fresh[0].name = name
+            state["named"] = True
+        def step():
+            fresh = [lane for lane in track.take_lanes if not any(same_live_object(lane, old) for old in before)]
+            if len(fresh) != 1:
+                if not state: state["waited"] = True; return _WAIT_FOR_TICK
+                raise CommandFailure("ownership_unknown", "Cannot identify the new take lane; inspect the track before retrying")
+            if name is not None and str(fresh[0].name) != name:
+                if state.get("named"): raise CommandFailure("readback_mismatch", "Take lane name did not land")
+                fresh[0].name = name; state["named"] = state["named_late"] = True; return _WAIT_FOR_TICK
+            lanes = list(track.take_lanes)
+            lane_index = next(i for i, lane in enumerate(lanes) if same_live_object(lane, fresh[0]))
+            out = dict(self._target_record(fresh[0], take_lane_index=lane_index, name=str(fresh[0].name)), track_index=index)
+            # Named a tick after the lane appeared: undo takes two steps (name, then lane).
+            if state.get("named_late"): out["named_in_separate_undo_step"] = True
+            return out
+        return DeferredOperation(step)
+
+    def _cmd_set_take_lane(self, params):
+        if set(params) - {"track_index", "track_type", "target_id", "expected_track_name", "take_lane_index", "take_lane_id", "name"}: raise ValueError("Unknown take lane field")
+        track, index = self._take_lane_track(params, True)
+        lanes = list(track.take_lanes)
+        lane_index = strict_index(params.get("take_lane_index"), "take_lane_index", len(lanes))
+        lane = lanes[lane_index]
+        self._check_identity(lane, params.get("take_lane_id"), True)
+        name = params.get("name")
+        if not isinstance(name, str) or not name or len(name) > 256: raise ValueError("name must be a non-empty string of at most 256 characters")
+        return self._transaction([(lane, "name", name)], lambda: self._target_record(lane, take_lane_index=lane_index, name=str(lane.name)))
 
     def _cmd_get_mixer_state(self, params):
         track, kind, index = self._resolve_track(params)
