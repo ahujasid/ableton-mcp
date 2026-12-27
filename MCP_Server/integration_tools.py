@@ -44,6 +44,7 @@ TOOL_DESCRIPTIONS = {
     "get_device_routing": (False, "Read a device's sidechain input routing (type/channel and available names). params: track_index, track_type, device_path. has_routing=false for devices whose sidechain the API does not expose (in Live 12 only Compressor exposes it; Gate, Glue Compressor and Auto Filter do not)."),
     "set_device_routing": (True, "Set a device's sidechain input by exact available names. params: track_index, track_type, target_id, device_path, device_id, input_type and/or input_channel. Change the type first, read its channels, then set a channel."),
     "set_plugin_preset": (True, "Select a VST/AU plugin's preset by index or exact name (get_device_chain lists a plugin's presets and selected_preset_index). params: track_index, track_type, target_id, device_path, device_id, preset."),
+    "insert_rack_chain": (True, "Add an empty chain to an Instrument, Audio Effect or MIDI Effect Rack (Live 12.3+; not Drum Racks). params: track_index, track_type, target_id, device_path, device_id, optional index and name. Returns the chain's index and target_id; insert_device with chain_path then fills it."),
 }
 
 

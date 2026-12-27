@@ -132,6 +132,7 @@ INTEGRATION_COMMANDS = {
     "get_device_routing": ("_cmd_get_device_routing", False),
     "set_device_routing": ("_cmd_set_device_routing", True),
     "set_plugin_preset": ("_cmd_set_plugin_preset", True),
+    "insert_rack_chain": ("_cmd_insert_rack_chain", True),
 }
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -2323,6 +2324,51 @@ class AbletonMCP(ControlSurface):
             index = matches[0]
         return self._transaction([(device, "selected_preset_index", index)], lambda: self._target_record(device, device_path=path,
             selected_preset_index=int(device.selected_preset_index), preset=presets[int(device.selected_preset_index)]))
+
+    # ── Racks ────────────────────────────────────────────────────────────────
+
+    def _resolve_rack(self, params, writing=False):
+        track, rack, path = self._resolve_device(params, writing)
+        if not getattr(rack, "can_have_chains", False): raise ValueError("Selected device is not a rack")
+        return track, rack, path
+
+    @staticmethod
+    def _is_drum_rack(rack):
+        # has_drum_pads is False on a Drum Rack nested in another rack's chain; can_have_drum_pads is true for every Drum Rack.
+        return bool(getattr(rack, "can_have_drum_pads", False))
+
+    @staticmethod
+    def _no_chain_delete(chain):
+        raise CommandFailure("cleanup_failed", "The LOM has no delete_chain; the new chain stays in the rack")
+
+    def _cmd_insert_rack_chain(self, params):
+        """Add an empty chain to an instrument/audio/MIDI rack (Live 12.3+)."""
+        if set(params) - DEVICE_SELECTOR_FIELDS - {"index", "name"}: raise ValueError("Unknown rack field")
+        track, rack, path = self._resolve_rack(params, True)
+        if self._is_drum_rack(rack): raise ValueError("Drum Rack chains belong to pads; use copy_drum_pad")
+        insert = getattr(rack, "insert_chain", None)
+        if not callable(insert): raise ValueError("insert_chain needs Live 12.3 or later")
+        name = params.get("name")
+        if name is not None and (not isinstance(name, str) or len(name) > 256): raise ValueError("name must be a string of at most 256 characters")
+        index = params.get("index")
+        if index is not None: index = strict_index(index, "index", len(rack.chains) + 1)
+        # The LOM has no delete_chain: a failure after the insert cannot be rolled back, and says so.
+        owned = self._create_owned(lambda: rack.chains, lambda: insert() if index is None else insert(index), self._no_chain_delete)
+        def left_in_set(error):
+            if isinstance(error, CommandFailure): return error
+            return CommandFailure("execution_failed", str(error), {"rollback_requested": False, "rollback_complete": False})
+        try:
+            if name is not None: owned.name = name
+        except Exception as error:
+            raise left_in_set(error)
+        def report():
+            try:
+                index = next((i for i, c in enumerate(rack.chains) if same_live_object(c, owned)), None)
+                if index is None: raise CommandFailure("stale_target", "Inserted chain disappeared")
+                return self._target_record(owned, device_path=path, chain_index=index)
+            except Exception as error:
+                raise left_in_set(error)
+        return DeferredOperation(report)
 
     def _cmd_get_mixer_state(self, params):
         track, kind, index = self._resolve_track(params)
