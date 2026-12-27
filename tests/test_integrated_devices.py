@@ -67,3 +67,13 @@ def test_nested_rack_paths_and_bounds(setup):
     with pytest.raises(ValueError): inst._resolve_device({'device_path':[0]*11})
     result=inst._cmd_get_rack({})
     assert result['chains'][0]['devices'][0]['device_path']==[0,0,0]
+
+
+def test_db_control_that_shows_minus_inf_at_its_minimum(setup):
+    # Live 12 Utility "Output": -1..1, displayed "-inf dB" near the bottom.
+    rs, inst, dev, p, args = setup
+    p.min, p.max = -1, 1
+    p.str_for_value = lambda value: '-inf dB' if value <= -.98 else '%.2f dB' % (35 * value)
+    assert abs(inst._value_for_display(p, '-6 dB') * 35 + 6) < .01
+    with pytest.raises(ValueError): inst._value_for_display(p, '-6 Hz')
+    assert p.value == .5
