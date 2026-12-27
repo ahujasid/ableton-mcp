@@ -244,6 +244,8 @@ INTEGRATION_COMMANDS = {
     "set_view": ("_cmd_set_view", True),
     "get_device_options": ("_cmd_get_device_options", False),
     "set_device_options": ("_cmd_set_device_options", True),
+    "get_wavetable_modulation": ("_cmd_get_wavetable_modulation", False),
+    "set_wavetable_modulation": ("_cmd_set_wavetable_modulation", True),
 }
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -3420,6 +3422,80 @@ class AbletonMCP(ControlSurface):
             return record
         def cleanup(failed):
             if failed: restore()
+        return DeferredOperation(step, cleanup)
+
+    # ── Wavetable modulation ─────────────────────────────────────────────────
+
+    def _wavetable(self, params, writing=False):
+        _, device, path = self._resolve_device(params, writing)
+        if self._options_kind(device)[0] != "Wavetable": raise ValueError("Selected device is not a Wavetable")
+        return device, path
+
+    @staticmethod
+    def _modulation_sources(device, rows):
+        """The API doesn't give the matrix width: probe get_modulation_value until Live refuses."""
+        count = 0
+        while rows and count < 64:
+            try: device.get_modulation_value(0, count)
+            except (RuntimeError, IndexError, ValueError, TypeError): break
+            count += 1
+        return count
+
+    def _modulation_record(self, device, path):
+        rows = [str(name) for name in device.visible_modulation_target_names][:128]
+        count = self._modulation_sources(device, rows)
+        out = self._target_record(device, device_path=path, source_count=count, targets=[])
+        for row, name in enumerate(rows):
+            out["targets"].append({"row": row, "target": name, "amounts": [float(device.get_modulation_value(row, column)) for column in range(count)]})
+        return out
+
+    def _cmd_get_wavetable_modulation(self, params):
+        if set(params) - DEVICE_SELECTOR_FIELDS: raise ValueError("Unknown device field")
+        return self._modulation_record(*self._wavetable(params))
+
+    def _cmd_set_wavetable_modulation(self, params):
+        """Set one source -> target amount; a parameter not yet in the matrix is added first."""
+        if set(params) - DEVICE_SELECTOR_FIELDS - {"target", "parameter_index", "parameter_id", "source", "amount"}: raise ValueError("Unknown modulation field")
+        device, path = self._wavetable(params, True)
+        if ("target" in params) == ("parameter_index" in params): raise ValueError("Give exactly one of target (a matrix row name) or parameter_index")
+        amount = finite_number(params.get("amount"), "amount", -1, 1)
+        source = strict_index(params.get("source"), "source")
+        rows = [str(name) for name in device.visible_modulation_target_names]
+        count = self._modulation_sources(device, rows)
+        if rows and source >= count: raise ValueError("source must be 0..%d" % (count - 1))
+        added = False
+        if "target" in params:
+            if params["target"] not in rows: raise ValueError("Not a matrix row; rows: " + ", ".join(rows))
+            name = params["target"]
+        else:
+            parameters = device.parameters
+            parameter = parameters[strict_index(params["parameter_index"], "parameter_index", len(parameters))]
+            self._check_identity(parameter, params.get("parameter_id"), True)
+            name = str(parameter.name)
+            if name not in rows:
+                if not device.is_parameter_modulatable(parameter): raise ValueError("Wavetable can't modulate " + name)
+                device.add_parameter_to_modulation_matrix(parameter)
+                added = True
+        state = {}
+        def step():
+            current = [str(n) for n in device.visible_modulation_target_names]
+            if name not in current:
+                if added and not state: state["waited"] = True; return _WAIT_FOR_TICK
+                raise CommandFailure("mutation_failed", name + " did not appear in the modulation matrix")
+            row = current.index(name)
+            if "row" not in state:
+                count = self._modulation_sources(device, current)
+                if source >= count: raise ValueError("source must be 0..%d" % (count - 1))
+                state.update(row=row, before=float(device.get_modulation_value(row, source)))
+                device.set_modulation_value(row, source, amount)
+                return _WAIT_FOR_TICK
+            got = float(device.get_modulation_value(row, source))
+            if abs(got - amount) > 1e-4: raise CommandFailure("readback_mismatch", "Amount reads back as %g" % got)
+            return dict(self._modulation_record(device, path), added_target=added, row=row)
+        def cleanup(failed):
+            if failed and "before" in state:
+                try: device.set_modulation_value(state["row"], source, state["before"])
+                except (RuntimeError, IndexError, ValueError, TypeError): pass
         return DeferredOperation(step, cleanup)
 
     def _cmd_get_mixer_state(self, params):
