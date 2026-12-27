@@ -85,6 +85,8 @@ SCRIPT_CAPABILITIES = [
     "set_device_parameter",
 ]
 
+PAN_MODES = ("Stereo", "Split")
+CROSSFADE_ASSIGN = ("A", "None", "B")
 ROUTING_FIELDS = (("input_type", "input_routing_type"), ("input_channel", "input_routing_channel"),
                   ("output_type", "output_routing_type"), ("output_channel", "output_routing_channel"))
 
@@ -1931,6 +1933,22 @@ class AbletonMCP(ControlSurface):
         out["sends"] = [dict(self._parameter_report(p, "dB"), send_index=i) for i, p in enumerate(getattr(mixer, "sends", ()))] if kind != "master" else []
         if kind != "master":
             out.update({"mute": bool(track.mute), "solo": bool(track.solo), "arm": self._safe_arm(track)})
+        extras = [("pan_mode", lambda: PAN_MODES[int(mixer.panning_mode)]),
+                  ("performance_impact", lambda: finite_number(float(track.performance_impact), "performance_impact"))]
+        if kind == "master":
+            extras += [("crossfader", lambda: self._parameter_report(mixer.crossfader)),
+                       ("cue_volume", lambda: self._parameter_report(mixer.cue_volume, "dB"))]
+        else:
+            extras.append(("crossfade", lambda: CROSSFADE_ASSIGN[int(mixer.crossfade_assign)]))
+        for key, read in extras:
+            try: out[key] = read()
+            except (AttributeError, RuntimeError, IndexError, TypeError, ValueError) as error:
+                out[key] = None
+                out.setdefault("unavailable", {})[key] = str(error)
+        # Split pans are reported in either mode, so a write made in Stereo mode reads back.
+        for key, attr in (("left_pan", "left_split_stereo"), ("right_pan", "right_split_stereo")):
+            parameter = getattr(mixer, attr, None)
+            if parameter is not None: out[key] = self._parameter_report(parameter, "pan")
         return out
 
     def _cmd_get_undo_state(self, params):
@@ -2122,7 +2140,8 @@ class AbletonMCP(ControlSurface):
         return self._mixer_record(track, kind, index)
 
     def _cmd_set_track_mixer(self, params):
-        allowed = {"track_index", "track_type", "target_id", "expected_track_name", "volume", "volume_db", "panning", "sends", "mute", "solo", "arm", "exclusive_solo"}
+        allowed = {"track_index", "track_type", "target_id", "expected_track_name", "volume", "volume_db", "panning", "sends", "mute", "solo", "arm", "exclusive_solo",
+                   "pan_mode", "left_pan", "right_pan", "crossfade", "crossfader", "cue_volume"}
         if set(params) - allowed:
             raise ValueError("Unknown mixer fields")
         track, kind, index = self._resolve_track(params, True)
@@ -2137,6 +2156,17 @@ class AbletonMCP(ControlSurface):
                 changes.append((parameter, "value", value))
         if "volume_db" in params:
             changes.append((mixer.volume, "value", self._value_for_db(mixer.volume, params["volume_db"])))
+        for field, labels, attr in (("pan_mode", PAN_MODES, "panning_mode"), ("crossfade", CROSSFADE_ASSIGN, "crossfade_assign")):
+            if field in params:
+                if params[field] not in labels: raise ValueError(field + " must be one of " + ", ".join(labels))
+                if field == "crossfade" and kind == "master": raise ValueError("The master has no crossfade assignment")
+                changes.append((mixer, attr, labels.index(params[field])))
+        for field, attr, master_only in (("left_pan", "left_split_stereo", False), ("right_pan", "right_split_stereo", False),
+                                         ("crossfader", "crossfader", True), ("cue_volume", "cue_volume", True)):
+            if field in params:
+                if master_only and kind != "master": raise ValueError(field + " is a master track control")
+                parameter = getattr(mixer, attr)
+                changes.append((parameter, "value", finite_number(params[field], field, parameter.min, parameter.max)))
         sends = params.get("sends", {})
         if not isinstance(sends, dict) or len(sends) > 64:
             raise ValueError("sends must be an object with at most 64 indices")
