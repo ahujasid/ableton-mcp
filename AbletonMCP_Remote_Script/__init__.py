@@ -118,6 +118,7 @@ INTEGRATION_COMMANDS = {
     "get_track_meters": ("_cmd_get_track_meters", False),
     "get_automation_overrides": ("_cmd_get_automation_overrides", False),
     "re_enable_automation": ("_cmd_re_enable_automation", True),
+    "set_track_monitoring": ("_cmd_set_track_monitoring", True),
 }
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -2079,6 +2080,15 @@ class AbletonMCP(ControlSurface):
             if left: raise CommandFailure("mutation_failed", "Automation still overridden", {"parameters": left})
             return self._target_record(track, track_type=kind, track_index=index, re_enabled=[where + " / " + str(p.name) for where, p in overridden])
         return DeferredOperation(report)
+
+    def _cmd_set_track_monitoring(self, params):
+        if set(params) - {"track_index", "track_type", "target_id", "expected_track_name", "state"}: raise ValueError("Unknown monitoring field")
+        track, kind, index = self._resolve_track(params, True)
+        states = ("in", "auto", "off")
+        if params.get("state") not in states: raise ValueError("state must be in, auto or off")
+        if kind != "track" or not getattr(track, "can_be_armed", False): raise ValueError("This track has no monitoring setting")
+        return self._transaction([(track, "current_monitoring_state", states.index(params["state"]))],
+            lambda: self._target_record(track, track_type=kind, track_index=index, monitoring=states[int(track.current_monitoring_state)]))
 
     def _cmd_get_mixer_state(self, params):
         track, kind, index = self._resolve_track(params)
