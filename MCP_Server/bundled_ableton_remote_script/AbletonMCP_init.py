@@ -3391,14 +3391,16 @@ class AbletonMCP(ControlSurface):
 
     def _cmd_set_view(self, params):
         """Select a track, scene, clip slot or device; show, focus or hide a view; Follow and Draw Mode.
-        Changes what Live shows and selects, never the set."""
+        Changes what Live shows and selects, and track/device collapse state, never the music."""
         if set(params) - {"track_index", "track_type", "target_id", "scene_index", "clip_index", "device_path", "device_id", "show", "focus", "hide",
-                          "follow_song", "draw_mode"}: raise ValueError("Unknown view field")
+                          "follow_song", "draw_mode", "collapsed", "device_collapsed"}: raise ValueError("Unknown view field")
         view, app_view = self._song.view, self.application().view
         for key in ("show", "focus", "hide"):
             if key in params and params[key] not in MAIN_VIEWS: raise ValueError(key + " must be one of " + ", ".join(MAIN_VIEWS))
-        for key in ("follow_song", "draw_mode"):
+        for key in ("follow_song", "draw_mode", "collapsed", "device_collapsed"):
             if key in params and type(params[key]) is not bool: raise ValueError(key + " must be boolean")
+        if "collapsed" in params and "track_index" not in params and params.get("track_type") != "master": raise ValueError("collapsed needs track_index (or track_type master)")
+        if "device_collapsed" in params and "device_path" not in params: raise ValueError("device_collapsed needs device_path")
         track = device = slot = scene = None
         if "track_index" in params or params.get("track_type") == "master":
             track, kind, _ = self._resolve_track(params)
@@ -3423,6 +3425,8 @@ class AbletonMCP(ControlSurface):
         if device is not None: view.select_device(device)
         for key in ("follow_song", "draw_mode"):
             if key in params: setattr(view, key, params[key])
+        if "collapsed" in params: track.view.is_collapsed = params["collapsed"]
+        if "device_collapsed" in params: device.view.is_collapsed = params["device_collapsed"]
         for key, act in (("hide", app_view.hide_view), ("show", app_view.show_view), ("focus", app_view.focus_view)):
             if key in params: act(params[key])
         def report():
@@ -3434,7 +3438,11 @@ class AbletonMCP(ControlSurface):
             if device is not None and not same_live_object(view.selected_track.view.selected_device, device): wrong.append("device")
             for key in ("follow_song", "draw_mode"):
                 if key in params and current[key] != params[key]: wrong.append(key)
+            if "collapsed" in params and bool(track.view.is_collapsed) != params["collapsed"]: wrong.append("collapsed")
+            if "device_collapsed" in params and bool(device.view.is_collapsed) != params["device_collapsed"]: wrong.append("device_collapsed")
             if wrong: raise CommandFailure("readback_mismatch", "Live did not apply: " + ", ".join(wrong))
+            if "collapsed" in params: current["track_collapsed"] = bool(track.view.is_collapsed)
+            if "device_collapsed" in params: current["device_collapsed"] = bool(device.view.is_collapsed)
             return current
         return DeferredOperation(report)
 
