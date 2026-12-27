@@ -91,6 +91,8 @@ DEVICE_SELECTOR_FIELDS = frozenset(("track_index", "track_type", "target_id", "e
                                     "device_path", "device_index", "device_id", "expected_class"))
 # Clip.quantize / quantize_pitch grids (Live's RecordQuantization order)
 NOTE_GRIDS = ("None", "1/4", "1/8", "1/8T", "1/8+1/8T", "1/16", "1/16T", "1/16+1/16T", "1/32")
+# Device parameters that can silence or quieten a signal (for get_signal_path)
+GAIN_PARAMETER = re.compile(r"gain|volume|output|drive|dry/wet|^mix$|level|makeup", re.I)
 ROUTING_FIELDS = (("input_type", "input_routing_type"), ("input_channel", "input_routing_channel"),
                   ("output_type", "output_routing_type"), ("output_channel", "output_routing_channel"))
 
@@ -156,6 +158,7 @@ INTEGRATION_COMMANDS = {
     "get_clip_envelope": ("_cmd_get_clip_envelope", False),
     "set_clip_envelope": ("_cmd_set_clip_envelope", True),
     "clear_clip_envelope": ("_cmd_clear_clip_envelope", True),
+    "get_signal_path": ("_cmd_get_signal_path", False),
 }
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -3016,6 +3019,99 @@ class AbletonMCP(ControlSurface):
             if clip.automation_envelope(parameter) is not None: raise CommandFailure("delete_unverified", "Envelope is still there; do not automatically retry")
             return {"cleared": True, "parameter": str(parameter.name)}
         return DeferredOperation(cleared)
+
+    # ── Signal path ──────────────────────────────────────────────────────────
+
+    def _fed_to_tracks(self, track, tracks):
+        """Tracks whose input is this track. Matched on the routing's track object where Live gives one, else by name."""
+        out, name = [], str(track.name)
+        shared = sum(1 for t in tracks if str(t.name) == name) > 1
+        for other_index, other in enumerate(tracks):
+            if same_live_object(other, track): continue
+            try:
+                routing_type = other.input_routing_type
+                attached = getattr(routing_type, "attached_object", None)
+                if attached is not None: fed, by_name = same_live_object(attached, track), False
+                else: fed, by_name = str(routing_type.display_name) == name, True
+                if fed:
+                    entry = {"track_index": other_index, "name": str(other.name), "input_channel": str(other.input_routing_channel.display_name)}
+                    if by_name and shared: entry["ambiguous"] = "matched by name, and another track has the same name"
+                    out.append(entry)
+            except (AttributeError, RuntimeError): pass
+        return out
+
+    @staticmethod
+    def _group_ancestors(track):
+        out = []
+        while len(out) < 32 and bool(getattr(track, "is_grouped", False)):
+            track = track.group_track
+            if track is None: break
+            out.append(track)
+        return out
+
+    def _solo_silencers(self, track, tracks, fed_to):
+        """Names of soloed tracks that would silence this one. Empty when it is soloed itself, sits in a soloed group,
+        is a group with a soloed member, or feeds a soloed track."""
+        if bool(track.solo): return []
+        soloed = [t for t in tracks + list(self._song.return_tracks) if bool(t.solo)]
+        if not soloed: return []
+        if any(bool(g.solo) for g in self._group_ancestors(track)): return []
+        if any(any(same_live_object(g, track) for g in self._group_ancestors(t)) for t in soloed): return []
+        if any(bool(tracks[entry["track_index"]].solo) for entry in fed_to if "ambiguous" not in entry): return []
+        return [str(t.name) for t in soloed]
+
+    def _cmd_get_signal_path(self, params):
+        """A track's input, devices, mixer, sends and output in one read, with plain-language reasons it could be silent."""
+        if set(params) - {"track_index", "track_type", "target_id"}: raise ValueError("Unknown signal path field")
+        track, kind, index = self._resolve_track(params)
+        out = {"mixer": self._mixer_record(track, kind, index)}
+        out["routing"] = self._routing_record(track, kind, index) if kind != "master" else None
+        problems, notes = [], []
+        mixer = out["mixer"]
+        if mixer.get("mute"): problems.append("track is muted")
+        if mixer.get("volume", {}).get("silence"): problems.append("track fader is at -inf dB")
+        tracks = list(self._song.tracks)
+        out["fed_to_tracks"] = self._fed_to_tracks(track, tracks)
+        if kind == "track" and getattr(track, "can_be_armed", False):
+            try:
+                monitoring = ("in", "auto", "off")[int(track.current_monitoring_state)]
+            except (AttributeError, RuntimeError, IndexError, TypeError, ValueError):
+                monitoring = None
+            out["monitoring"] = monitoring
+            if monitoring == "in": problems.append("monitoring is In: clips on this track are not heard, only live input")
+            if monitoring == "off": notes.append("monitoring is Off: clips play, live input is not heard")
+            if monitoring == "auto" and not mixer.get("arm"): notes.append("monitoring is Auto and the track is not armed: clips play, live input is heard only when armed")
+        routing = out["routing"] or {}
+        if routing.get("input_type") == "No Input": problems.append("input is No Input")
+        if routing.get("output_type") in ("Sends Only", "No Output"): problems.append("output is %s, so nothing reaches the master directly" % routing["output_type"])
+        out["devices"] = []
+        for position, device in enumerate(list(track.devices)[:64]):
+            entry = self._target_record(device, device_path=[position], name=str(device.name), is_active=bool(getattr(device, "is_active", True)))
+            parameters = list(device.parameters)
+            on = parameters[0] if parameters and str(parameters[0].name) == "Device On" else None
+            entry["device_on"] = bool(on.value) if on is not None else None
+            if entry["device_on"] is False: problems.append("device %d %r is switched off" % (position, entry["name"]))
+            entry["gain_parameters"] = []
+            for p_index, parameter in enumerate(parameters[:256]):
+                if not GAIN_PARAMETER.search(str(parameter.name)): continue
+                report = dict(self._parameter_report(parameter), name=str(parameter.name), parameter_index=p_index)
+                report["automation"] = ("none", "playing", "overridden")[int(getattr(parameter, "automation_state", 0))]
+                entry["gain_parameters"].append(report)
+                if "-inf" in report["display"]: problems.append("%s / %s is at %s" % (entry["name"], report["name"], report["display"]))
+                if report["automation"] != "none":
+                    problems.append("%s / %s is automated (%s), now %s" % (entry["name"], report["name"], report["automation"], report["display"]))
+            out["devices"].append(entry)
+        out["sends_in_use"] = [s for s in mixer.get("sends", []) if s["value"] > s["min"]]
+        if kind == "track":
+            soloed = self._solo_silencers(track, tracks, out["fed_to_tracks"])
+            if soloed: problems.append("another track is soloed (%s), so this one may be silent" % ", ".join(soloed[:8]))
+        out["problems"] = problems
+        out["notes"] = notes
+        out["not_visible_to_the_api"] = ["Live's audio input/output configuration and the audio interface's own mixer",
+                                         "devices inside rack chains: a switched-off device or a muted chain there is not reported",
+                                         "Arrangement automation envelopes (only whether a parameter is automated)", "Track Delay",
+                                         "anything outside the computer: cables, pedals, power"]
+        return out
 
     def _cmd_get_mixer_state(self, params):
         track, kind, index = self._resolve_track(params)
