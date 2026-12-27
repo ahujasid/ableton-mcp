@@ -3235,8 +3235,19 @@ class AbletonMCP(ControlSurface):
         return DeferredOperation(report, cleanup)
 
     def _cmd_clear_clip_envelope(self, params):
-        if set(params) - self.ENVELOPE_FIELDS: raise ValueError("Unknown envelope field")
+        if set(params) - self.ENVELOPE_FIELDS - {"all"}: raise ValueError("Unknown envelope field")
         clip = self._addressed_clip(params, True, midi=False)
+        if "all" in params:
+            if params["all"] is not True: raise ValueError("all must be true")
+            if {"mixer", "send_index", "device_path", "device_id", "parameter_index", "parameter_id"} & set(params): raise ValueError("Give all=true or one parameter, not both")
+            if not hasattr(clip, "has_envelopes") or not hasattr(clip, "clear_all_envelopes"):
+                raise ValueError("Clearing every envelope is unsupported on this host")
+            if not bool(clip.has_envelopes): raise ValueError("The clip has no envelopes")
+            clip.clear_all_envelopes()
+            def all_cleared():
+                if bool(clip.has_envelopes): raise CommandFailure("delete_unverified", "Clip still has envelopes; do not automatically retry")
+                return {"cleared": "all"}
+            return DeferredOperation(all_cleared)
         parameter = self._envelope_parameter(params, True)
         if clip.automation_envelope(parameter) is None: raise ValueError("The clip has no envelope for that parameter")
         clip.clear_envelope(parameter)
