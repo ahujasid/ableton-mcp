@@ -129,6 +129,8 @@ INTEGRATION_COMMANDS = {
     "delete_device": ("_cmd_delete_device", True),
     "move_device": ("_cmd_move_device", True),
     "insert_device": ("_cmd_insert_device", True),
+    "get_device_routing": ("_cmd_get_device_routing", False),
+    "set_device_routing": ("_cmd_set_device_routing", True),
 }
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -2250,6 +2252,50 @@ class AbletonMCP(ControlSurface):
             if at is None: raise CommandFailure("stale_target", "Inserted device disappeared")
             return self._target_record(owned, track_index=tindex, track_type=kind, device_path=chain_path + [at], class_name=str(owned.class_name))
         return DeferredOperation(report, lambda failed: remove(owned) if failed else None)
+
+    def _device_routing_record(self, device, path):
+        result = self._target_record(device, device_path=path)
+        result["has_routing"] = hasattr(device, "input_routing_type")
+        if not result["has_routing"]: return result
+        for key, attr in ROUTING_FIELDS[:2]:
+            try:
+                options = list(getattr(device, "available_" + attr + "s"))
+                if len(options) > 256: raise ValueError("Too many routing choices")
+                result[key] = str(getattr(device, attr).display_name)
+                result["available_" + key] = [str(option.display_name) for option in options]
+            except (AttributeError, RuntimeError, ValueError) as error:
+                result[key] = None
+                result.setdefault("unavailable", {})[key] = str(error)
+        return result
+
+    def _cmd_get_device_routing(self, params):
+        if set(params) - DEVICE_SELECTOR_FIELDS: raise ValueError("Unknown device field")
+        track, device, path = self._resolve_device(params)
+        return self._device_routing_record(device, path)
+
+    def _device_routing_options(self, available):
+        options = list(available)
+        if len(options) > 256: raise ValueError("Too many routing choices to select safely")
+        return options
+
+    def _cmd_set_device_routing(self, params):
+        """A device's sidechain input, by exact display name. Only devices whose sidechain Live
+        exposes to the API (Compressor) have one; others report has_routing=false."""
+        if set(params) - DEVICE_SELECTOR_FIELDS - {"input_type", "input_channel"}: raise ValueError("Unknown routing field")
+        track, device, path = self._resolve_device(params, True)
+        if not hasattr(device, "input_routing_type"): raise ValueError("Device has no sidechain input")
+        old_type, old_channel = device.input_routing_type, device.input_routing_channel
+        changes, new_type = [], old_type
+        if "input_type" in params:
+            new_type = self._routing_choice(params["input_type"], self._device_routing_options(device.available_input_routing_types))
+            changes.append((device, "input_routing_type", new_type))
+        if "input_channel" in params:
+            if not same_live_object(new_type, old_type):
+                raise ValueError("Change routing type first, then read its channels before selecting a channel")
+            changes.append((device, "input_routing_channel", self._routing_choice(params["input_channel"], self._device_routing_options(device.available_input_routing_channels))))
+        if not changes: raise ValueError("No routing change requested")
+        restore = [(device, "input_routing_type", old_type), (device, "input_routing_channel", old_channel)]
+        return self._transaction(changes, lambda: self._device_routing_record(device, path), restore_changes=restore)
 
     def _cmd_get_mixer_state(self, params):
         track, kind, index = self._resolve_track(params)

@@ -41,6 +41,8 @@ TOOL_DESCRIPTIONS = {
     "delete_device": (True, 'Delete one identified device, also inside a rack chain. params: track_index, track_type, target_id, device_path, device_id. In the delete safety category (off by default); verified after a tick; undo restores it.'),
     "move_device": (True, 'Move an identified device to destination_index on the same track or another one (destination_track_index, destination_track_type, destination_target_id; read with get_target_identity; within the same track they default to the source track; another track type needs destination_track_index, except the master). params also: track_index, track_type, target_id, device_path, device_id. Live refuses moves that break device rules (an instrument onto an audio track). Verified after a tick; undo reverts it.'),
     "insert_device": (True, "Insert a native Live device by name, e.g. Utility, EQ Eight, Compressor, Drift (Live 12.3+; not plugins or Max devices). params: track_index, track_type, target_id, optional expected_track_name, device_name, optional index, optional chain_path [rack device index, chain index, ...] to insert inside a rack chain. Returns the new device's path and target_id."),
+    "get_device_routing": (False, "Read a device's sidechain input routing (type/channel and available names). params: track_index, track_type, device_path. has_routing=false for devices whose sidechain the API does not expose (in Live 12 only Compressor exposes it; Gate, Glue Compressor and Auto Filter do not)."),
+    "set_device_routing": (True, "Set a device's sidechain input by exact available names. params: track_index, track_type, target_id, device_path, device_id, input_type and/or input_channel. Change the type first, read its channels, then set a channel."),
 }
 
 
