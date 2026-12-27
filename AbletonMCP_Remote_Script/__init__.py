@@ -148,6 +148,7 @@ INTEGRATION_COMMANDS = {
     "edit_clip": ("_cmd_edit_clip", True),
     "remove_notes": ("_cmd_remove_notes", True),
     "edit_notes": ("_cmd_edit_notes", True),
+    "capture_midi": ("_cmd_capture_midi", True),
 }
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -287,7 +288,7 @@ SAFETY_COMMANDS = {
     "playback": set(("start_playback", "stop_playback", "fire_clip", "stop_clip", "fire_scene", "stop_all_clips", "jump_to_cue", "back_to_arrangement")),
     "mixer": set(("set_track_mixer", "set_rack_chain")),
     "routing": set(("set_track_routing", "set_track_monitoring", "set_device_routing")),
-    "structure": set(("create_midi_track", "create_audio_track", "create_clip", "create_audio_clip", "duplicate_track", "create_return_track", "create_scene", "duplicate_scene", "move_device", "load_browser_item", "load_instrument_or_effect", "map_rack_magnitude", "duplicate_session_clip_to_arrangement", "insert_device", "insert_rack_chain", "copy_drum_pad")),
+    "structure": set(("create_midi_track", "create_audio_track", "create_clip", "create_audio_clip", "duplicate_track", "create_return_track", "create_scene", "duplicate_scene", "move_device", "load_browser_item", "load_instrument_or_effect", "map_rack_magnitude", "duplicate_session_clip_to_arrangement", "insert_device", "insert_rack_chain", "copy_drum_pad", "capture_midi")),
     "undo": set(("undo", "redo")),
 }
 
@@ -2779,6 +2780,14 @@ class AbletonMCP(ControlSurface):
             return self._target_record(clip, location=params["location"], clip_index=params["clip_index"], action=action,
                                        notes_before=before, notes_after=after)
         return DeferredOperation(report)
+
+    def _cmd_capture_midi(self, params):
+        """Live's Capture MIDI: turn what was just played into a clip."""
+        if params: raise ValueError("capture_midi takes no parameters")
+        if not bool(getattr(self._song, "can_capture_midi", False)):
+            raise CommandFailure("nothing_to_capture", "Live has no recently played MIDI to capture")
+        self._song.capture_midi()
+        return {"capture_requested": True}
 
     def _cmd_get_mixer_state(self, params):
         track, kind, index = self._resolve_track(params)
