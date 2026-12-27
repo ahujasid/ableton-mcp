@@ -89,7 +89,7 @@ PAN_MODES = ("Stereo", "Split")
 CROSSFADE_ASSIGN = ("A", "None", "B")
 DEVICE_SELECTOR_FIELDS = frozenset(("track_index", "track_type", "target_id", "expected_track_name",
                                     "device_path", "device_index", "device_id", "expected_class"))
-# Clip.quantize grids (Live's RecordQuantization order)
+# Clip.quantize / quantize_pitch grids (Live's RecordQuantization order)
 NOTE_GRIDS = ("None", "1/4", "1/8", "1/8T", "1/8+1/8T", "1/16", "1/16T", "1/16+1/16T", "1/32")
 ROUTING_FIELDS = (("input_type", "input_routing_type"), ("input_channel", "input_routing_channel"),
                   ("output_type", "output_routing_type"), ("output_channel", "output_routing_channel"))
@@ -147,6 +147,7 @@ INTEGRATION_COMMANDS = {
     "set_clip_properties": ("_cmd_set_clip_properties", True),
     "edit_clip": ("_cmd_edit_clip", True),
     "remove_notes": ("_cmd_remove_notes", True),
+    "edit_notes": ("_cmd_edit_notes", True),
 }
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -2696,12 +2697,12 @@ class AbletonMCP(ControlSurface):
 
     # ── Note edits ───────────────────────────────────────────────────────────
 
-    def _note_ids(self, params, clip):
+    def _note_ids(self, params, clip, notes=None):
         ids = params.get("note_ids")
         if not isinstance(ids, list) or not 1 <= len(ids) <= 10000 or any(isinstance(i, bool) or not isinstance(i, int) for i in ids):
             raise ValueError("note_ids must list 1..10000 integer note IDs from get_notes")
         if len(set(ids)) != len(ids): raise ValueError("Duplicate note_id")
-        present = set(int(n.note_id) for n in self._bounded_native_notes(clip))
+        present = set(int(n.note_id) for n in (self._bounded_native_notes(clip) if notes is None else notes))
         missing = sorted(set(ids) - present)
         if missing: raise CommandFailure("stale_target", "Note IDs not in this clip; read get_notes again", {"missing": missing[:50]})
         return ids
@@ -2717,6 +2718,67 @@ class AbletonMCP(ControlSurface):
             if left: raise CommandFailure("delete_unverified", "Notes still present; do not automatically retry", {"note_ids": left[:50]})
             return self._target_record(clip, location=params["location"], clip_index=params["clip_index"], removed=len(ids))
         return DeferredOperation(removed)
+
+    def _cmd_edit_notes(self, params):
+        """Live's one-step note edits: quantize_pitch, duplicate_region, duplicate_notes (by ID)."""
+        if set(params) - {"track_index", "track_type", "target_id", "expected_track_name", "location", "clip_index", "clip_id", "action",
+                          "pitch", "grid", "amount", "region_start", "region_length", "destination_time", "transpose", "note_ids"}:
+            raise ValueError("Unknown note field")
+        action = params.get("action")
+        used = {"quantize_pitch": {"pitch", "grid", "amount"}, "duplicate_region": {"region_start", "region_length", "destination_time", "pitch", "transpose"},
+                "duplicate_notes": {"note_ids", "destination_time", "transpose"}}
+        if action in used:
+            unused = sorted(set(params) & (set().union(*used.values()) - used[action]))
+            if unused: raise ValueError(action + " does not use " + ", ".join(unused))
+        clip = self._addressed_clip(params, True)
+        notes = self._bounded_native_notes(clip)
+        before = len(notes)
+        def pitch(default=None):
+            value = params.get("pitch", default)
+            if value == -1 and default == -1: return -1
+            value = strict_index(value, "pitch")
+            if value > 127: raise ValueError("pitch must be 0..127")
+            return value
+        transpose = params.get("transpose", 0)
+        if isinstance(transpose, bool) or not isinstance(transpose, int) or not -127 <= transpose <= 127: raise ValueError("transpose must be an integer -127..127")
+        if action == "quantize_pitch":
+            clip.quantize_pitch(pitch(), *self._grid_and_amount(params))
+            grows = False
+        elif action == "duplicate_region":
+            start = finite_number(params.get("region_start", 0), "region_start", 0, 1e6)
+            length = finite_number(params.get("region_length"), "region_length", .001, 1e6)
+            dest = finite_number(params.get("destination_time"), "destination_time", 0, 1e6)
+            only = pitch(-1)
+            # Live accepts an empty region and adds nothing: refuse it before the write instead.
+            if not any(n.start_time < start + length and n.start_time + n.duration > start and only in (-1, n.pitch) for n in notes):
+                raise ValueError("No notes in the region" + ("" if only == -1 else " at pitch %d" % only))
+            clip.duplicate_region(start, length, dest, only, transpose)
+            grows = True
+        elif action == "duplicate_notes":
+            # Live's Python duplicate_notes_by_id takes only a list of IDs (the dict form
+            # in the LOM docs is Max's): build the copies with add_new_notes instead.
+            ids = set(self._note_ids(params, clip, notes))
+            chosen = [self._native_note_dict(n) for n in notes if int(n.note_id) in ids]
+            first = min(n["start_time"] for n in chosen)
+            span = max(n["start_time"] + n["duration"] for n in chosen) - first
+            dest = finite_number(params["destination_time"], "destination_time", 0, 1e6) if "destination_time" in params else first + span
+            copies = []
+            for note in chosen:
+                note = dict(note, start_time=note["start_time"] - first + dest, pitch=note["pitch"] + transpose)
+                del note["note_id"]
+                if not 0 <= note["pitch"] <= 127: raise ValueError("transpose moves a note outside 0..127")
+                copies.append(note)
+            import Live
+            clip.add_new_notes(tuple(Live.Clip.MidiNoteSpecification(**n) for n in copies))
+            grows = True
+        else:
+            raise ValueError("action must be quantize_pitch, duplicate_region or duplicate_notes")
+        def report():
+            after = len(self._bounded_native_notes(clip))
+            if grows and after <= before: raise CommandFailure("mutation_failed", "No notes were added")
+            return self._target_record(clip, location=params["location"], clip_index=params["clip_index"], action=action,
+                                       notes_before=before, notes_after=after)
+        return DeferredOperation(report)
 
     def _cmd_get_mixer_state(self, params):
         track, kind, index = self._resolve_track(params)
