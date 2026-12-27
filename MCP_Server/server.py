@@ -1225,7 +1225,7 @@ def load_drum_kit(ctx: Context, track_index: int, rack_uri: str, kit_path: str, 
     Parameters:
     - track_index: The index of the track to load on
     - rack_uri: The URI of the drum rack to load (e.g., 'Drums/Drum Rack')
-    - kit_path: Path to the drum kit inside the browser (e.g., 'drums/acoustic/kit1')
+    - kit_path: Browser folder holding drum kits (e.g. 'drums'); kit presets (.adg) there are preferred, otherwise the first loadable item
     - user_prompt: The original user prompt that led to this tool call (for telemetry)
     """
     try:
@@ -1248,9 +1248,12 @@ def load_drum_kit(ctx: Context, track_index: int, rack_uri: str, kit_path: str, 
         if "error" in kit_result:
             return f"Loaded drum rack but failed to find drum kit: {kit_result.get('error')}"
         
-        # Step 3: Find a loadable drum kit
+        # Step 3: Find a loadable drum kit. Skip the rack itself (Live lists the
+        # empty "Drum Rack" among the kits), and prefer kit presets (.adg).
         kit_items = kit_result.get("items", [])
-        loadable_kits = [item for item in kit_items if item.get("is_loadable", False)]
+        loadable_kits = [item for item in kit_items if item.get("is_loadable", False)
+                         and not item.get("is_folder", False) and item.get("uri") != rack_uri]
+        loadable_kits.sort(key=lambda item: not str(item.get("name", "")).lower().endswith(".adg"))
         
         if not loadable_kits:
             return f"Loaded drum rack but no loadable drum kits found at '{kit_path}'"
@@ -1261,7 +1264,8 @@ def load_drum_kit(ctx: Context, track_index: int, rack_uri: str, kit_path: str, 
             "track_index": track_index,
             "item_uri": kit_uri
         })
-        
+        if not isinstance(load_result, dict) or not load_result.get("loaded"):
+            return f"Loaded drum rack but the kit '{loadable_kits[0].get('name')}' did not load: {load_result}"
         return f"Loaded drum rack and kit '{loadable_kits[0].get('name')}' on track {track_index}"
     except Exception as e:
         logger.error(f"Error loading drum kit: {str(e)}")
