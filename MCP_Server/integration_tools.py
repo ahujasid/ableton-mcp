@@ -32,6 +32,8 @@ TOOL_DESCRIPTIONS = {
     "undo": (True, "Undo the newest step in Live's single undo history (same as Ctrl+Z), whoever made it; each mutating command is one step. params: {}. Refuses when nothing can be undone, and in saved sets unless safety allows saved_set_allow.undo."),
     "redo": (True, "Redo the most recently undone step (same as Ctrl+Shift+Z). params: {}. Refuses when nothing can be redone, and in saved sets unless safety allows saved_set_allow.undo."),
     "get_track_meters": (False, "Peak input/output meters, sampled up to once per Live tick (samples gives the count). params: optional tracks [{track_index, track_type, target_id}] (default all, at most 128 tracks and 12 returns: truncated=true when more), duration_ms (0..5000, default 1000), threshold (0..1). input_signal/output_signal come from the momentary left/right meters; *_meter_level holds its peak for 1 s (on MIDI tracks it shows note activity) and is used only when left/right are missing. They are null when Live gives no meter: unknown, not silent."),
+    "get_automation_overrides": (False, "List mixer parameters (volume, pan, split pans, Track On, sends, and the master's tempo, crossfader and cue volume) and device parameters (including devices in rack chains, with device_path) whose automation is overridden (or also playing, with include_playing=true), and whether Re-Enable Automation is lit."),
+    "re_enable_automation": (True, "Re-enable overridden automation: no params = song-wide (Live's button; reports the button state, not checked per parameter); or one track with track_index, track_type, target_id, checked per parameter after a tick."),
 }
 
 

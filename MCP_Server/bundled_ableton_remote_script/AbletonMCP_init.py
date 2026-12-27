@@ -116,6 +116,8 @@ INTEGRATION_COMMANDS = {
     "undo": ("_cmd_undo", True),
     "redo": ("_cmd_redo", True),
     "get_track_meters": ("_cmd_get_track_meters", False),
+    "get_automation_overrides": ("_cmd_get_automation_overrides", False),
+    "re_enable_automation": ("_cmd_re_enable_automation", True),
 }
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -2003,6 +2005,80 @@ class AbletonMCP(ControlSurface):
             return {"duration_ms": duration, "samples": state["samples"], "threshold": threshold,
                     "tracks": out, "truncated": truncated}
         return DeferredOperation(step, max_ticks=int(duration / 10) + 20)
+
+    MIXER_AUTOMATABLE = ("volume", "panning", "left_split_stereo", "right_split_stereo", "track_activator",
+                         "song_tempo", "crossfader", "cue_volume")
+
+    def _automatable(self, track, kind, cap=None):
+        """Every automatable parameter of a track: all mixer parameters it has, the sends,
+        and the devices, including devices inside rack chains (device_path as in _resolve_device)."""
+        cap = cap if cap is not None else [4096]
+        mixer = track.mixer_device
+        for name in self.MIXER_AUTOMATABLE:
+            try: p = getattr(mixer, name, None)
+            except RuntimeError: p = None  # a parameter this track type doesn't have
+            if p is not None: yield "mixer", None, p
+        if kind != "master":
+            for p in getattr(mixer, "sends", ()): yield "mixer", None, p
+        def walk(devices, prefix, depth):
+            for di, device in enumerate(devices):
+                if cap[0] <= 0: return
+                cap[0] -= 1
+                path = prefix + [di]
+                for p in device.parameters: yield str(device.name), path, p
+                if depth < 4 and getattr(device, "can_have_chains", False):
+                    for ci, chain in enumerate(getattr(device, "chains", ())):
+                        for item in walk(chain.devices, path + [ci], depth + 1): yield item
+                    for ci, chain in enumerate(getattr(device, "return_chains", ()) if getattr(device, "can_have_drum_pads", False) else ()):
+                        # Drum Rack return chains: no device_path form reaches them, report them by name only.
+                        for rd in chain.devices:
+                            for p in rd.parameters: yield str(device.name) + " / " + str(chain.name) + " / " + str(rd.name), None, p
+        for item in walk(list(track.devices), [], 0): yield item
+
+    def _all_track_targets(self):
+        song = self._song
+        return [(t, "track", i) for i, t in enumerate(song.tracks)] + \
+               [(t, "return", i) for i, t in enumerate(song.return_tracks)] + [(song.master_track, "master", 0)]
+
+    def _cmd_get_automation_overrides(self, params):
+        if set(params) - {"include_playing"}: raise ValueError("Unknown automation field")
+        playing = params.get("include_playing", False)
+        if type(playing) is not bool: raise ValueError("include_playing must be boolean")
+        found, truncated, cap = [], False, [4096]
+        for track, kind, index in self._all_track_targets():
+            for where, path, p in self._automatable(track, kind, cap):
+                try: state = int(p.automation_state)
+                except (AttributeError, RuntimeError, TypeError, ValueError): continue
+                if state == 2 or playing and state == 1:
+                    if len(found) >= 4096: truncated = True; break
+                    found.append({"track_type": kind, "track_index": index, "track": str(track.name), "device": where,
+                                  "device_index": path[0] if path else None, "device_path": path,
+                                  "parameter": str(p.name), "state": ("none", "playing", "overridden")[state]})
+            if truncated: break
+        return {"re_enable_automation_enabled": bool(self._song.re_enable_automation_enabled),
+                "overridden_count": sum(1 for f in found if f["state"] == "overridden"), "parameters": found,
+                "truncated": truncated or cap[0] <= 0}
+
+    def _cmd_re_enable_automation(self, params):
+        """Song-wide (Live's Re-Enable Automation button), or one identified track."""
+        if set(params) - {"track_index", "track_type", "target_id", "expected_track_name"}: raise ValueError("Unknown automation field")
+        if not params:
+            self._song.re_enable_automation()
+            # Live's button gives no per-parameter result; report the button state, which is
+            # off again once nothing is overridden.
+            return DeferredOperation(lambda: {"scope": "song", "verified": False,
+                                              "re_enable_automation_enabled": bool(self._song.re_enable_automation_enabled)})
+        track, kind, index = self._resolve_track(params, True)
+        def state_of(p):
+            try: return int(p.automation_state)
+            except (AttributeError, RuntimeError, TypeError, ValueError): return None
+        overridden = [(where, p) for where, _, p in self._automatable(track, kind) if state_of(p) == 2]
+        for where, p in overridden: p.re_enable_automation()
+        def report():
+            left = [str(p.name) for where, p in overridden if state_of(p) == 2]
+            if left: raise CommandFailure("mutation_failed", "Automation still overridden", {"parameters": left})
+            return self._target_record(track, track_type=kind, track_index=index, re_enabled=[where + " / " + str(p.name) for where, p in overridden])
+        return DeferredOperation(report)
 
     def _cmd_get_mixer_state(self, params):
         track, kind, index = self._resolve_track(params)
