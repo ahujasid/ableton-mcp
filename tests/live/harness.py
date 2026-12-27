@@ -5,11 +5,14 @@ layer, the socket and the Remote Script inside Live together. They only run when
 ABLETON_MCP_LIVE=1, and refuse any set that is not a new, unsaved, empty set.
 """
 import json
+import math
 import os
 import re
+import struct
 import subprocess
 import sys
 import tempfile
+import wave
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 PREFIX = "mcp-live"
@@ -137,3 +140,20 @@ def undo_back_to(live, start):
     if snapshot(live) == start:
         return undone
     raise AssertionError("undo did not restore the set after %d steps; close it without saving" % undone)
+
+
+def sine_wav(seconds=1.0, rate=44100):
+    """A short 440 Hz WAV for audio-clip checks; ABLETON_MCP_LIVE_TMP sets the folder."""
+    fd, path = tempfile.mkstemp(prefix="mcp-live-", suffix=".wav", dir=os.environ.get("ABLETON_MCP_LIVE_TMP"))
+    os.close(fd)
+    with wave.open(path, "wb") as out:
+        out.setnchannels(1); out.setsampwidth(2); out.setframerate(rate)
+        out.writeframes(b"".join(struct.pack("<h", int(12000 * math.sin(2 * math.pi * 440 * n / rate))) for n in range(int(seconds * rate))))
+    return path
+
+
+def live_path(path):
+    """The path as Live sees it: ABLETON_MCP_LIVE_PATHS=wine maps / to drive Z:."""
+    if os.environ.get("ABLETON_MCP_LIVE_PATHS") == "wine":
+        return "Z:" + path.replace("/", "\\")
+    return path

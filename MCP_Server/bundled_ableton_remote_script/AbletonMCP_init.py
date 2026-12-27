@@ -141,6 +141,8 @@ INTEGRATION_COMMANDS = {
     "get_scenes": ("_cmd_get_scenes", False),
     "set_scene": ("_cmd_set_scene", True),
     "fire_scene": ("_cmd_fire_scene", True),
+    "get_clip_info": ("_cmd_get_clip_info", False),
+    "set_clip_properties": ("_cmd_set_clip_properties", True),
 }
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -1450,7 +1452,7 @@ class AbletonMCP(ControlSurface):
         return DeferredOperation(step, max_ticks=100)
 
 
-    def _addressed_clip(self, params, writing=False):
+    def _addressed_clip(self, params, writing=False, midi=True):
         track, kind, index = self._resolve_track(params, writing)
         if kind != "track": raise ValueError("Clips require a regular track")
         location = params.get("location")
@@ -1467,8 +1469,9 @@ class AbletonMCP(ControlSurface):
             except (AttributeError, RuntimeError): raise ValueError("Arrangement addressing is unsupported on this host")
             clip = clips[strict_index(clip_index, "clip_index", len(clips))]
         self._check_identity(clip, params.get("clip_id"), writing)
-        if not getattr(clip, "is_midi_clip", False): raise ValueError("Clip is not MIDI")
-        self._checked_midi_clip_type_for_write(clip)
+        if midi:
+            if not getattr(clip, "is_midi_clip", False): raise ValueError("Clip is not MIDI")
+            self._checked_midi_clip_type_for_write(clip)
         return clip
 
     def _bounded_native_notes(self, clip):
@@ -2595,6 +2598,66 @@ class AbletonMCP(ControlSurface):
         scene, index = self._resolve_scene(params)
         scene.fire()
         return {"fire_requested": True, "scene_index": index, "name": str(scene.name)}
+
+    # ── Clips ────────────────────────────────────────────────────────────────
+
+    def _clip_record(self, clip, **fields):
+        out = self._target_record(clip, **fields)
+        audio = bool(getattr(clip, "is_audio_clip", False))
+        keys = [("length", float), ("looping", bool), ("loop_start", float), ("loop_end", float), ("start_marker", float),
+                ("end_marker", float), ("muted", bool), ("color_index", int), ("launch_mode", int), ("is_midi_clip", bool)]
+        if audio:
+            keys += [("gain", float), ("gain_display_string", str), ("pitch_coarse", int), ("pitch_fine", float),
+                     ("warping", bool), ("warp_mode", int)]
+        out["is_audio_clip"] = audio
+        for key, cast in keys:
+            try: out[key] = cast(getattr(clip, key))
+            except (AttributeError, RuntimeError, TypeError, ValueError) as error:
+                out[key] = None
+                out.setdefault("unavailable", {})[key] = str(error)
+        return out
+
+    def _cmd_get_clip_info(self, params):
+        if set(params) - {"track_index", "track_type", "target_id", "expected_track_name", "location", "clip_index", "clip_id"}: raise ValueError("Unknown clip field")
+        clip = self._addressed_clip(params, midi=False)
+        return self._clip_record(clip, location=params["location"], clip_index=params["clip_index"])
+
+    def _cmd_set_clip_properties(self, params):
+        """Loop, markers, mute, colour and launch mode; on audio clips gain, pitch and warping."""
+        selector = {"track_index", "track_type", "target_id", "expected_track_name", "location", "clip_index", "clip_id"}
+        floats = {"loop_start", "loop_end", "start_marker", "end_marker"}
+        audio_only = {"gain", "pitch_coarse", "pitch_fine", "warping", "warp_mode"}
+        if set(params) - selector - floats - audio_only - {"looping", "muted", "color_index", "launch_mode"}: raise ValueError("Unknown clip field")
+        clip = self._addressed_clip(params, True, midi=False)
+        if set(params) & audio_only and not getattr(clip, "is_audio_clip", False): raise ValueError("gain, pitch and warping exist only on audio clips")
+        changes = []
+        # Live refuses an end at or before the start at every write: check the resolved pair, then write
+        # the start first when the range moves earlier (new end at or before the current start), else the end.
+        for start_key, end_key in (("loop_start", "loop_end"), ("start_marker", "end_marker")):
+            if start_key not in params and end_key not in params: continue
+            new = dict((k, finite_number(params[k], k, -1e6, 1e6)) for k in (start_key, end_key) if k in params)
+            current_start = float(getattr(clip, start_key, 0))
+            start, end = new.get(start_key, current_start), new.get(end_key, float(getattr(clip, end_key, 0)))
+            if end <= start: raise ValueError("%s must be after %s" % (end_key, start_key))
+            order = (start_key, end_key) if end <= current_start else (end_key, start_key)
+            changes.extend((clip, k, new[k]) for k in order if k in new)
+        for key in ("looping", "muted", "warping"):
+            if key in params:
+                if type(params[key]) is not bool: raise ValueError(key + " must be boolean")
+                changes.append((clip, key, params[key]))
+        for key, low, high in (("color_index", 0, 69), ("launch_mode", 0, 3), ("warp_mode", 0, 6)):
+            if key in params:
+                value = strict_index(params[key], key)
+                if not low <= value <= high: raise ValueError("%s must be %d..%d" % (key, low, high))
+                changes.append((clip, key, value))
+        if "pitch_coarse" in params:
+            if isinstance(params["pitch_coarse"], bool) or not isinstance(params["pitch_coarse"], int) or not -48 <= params["pitch_coarse"] <= 48:
+                raise ValueError("pitch_coarse must be an integer -48..48")
+            changes.append((clip, "pitch_coarse", params["pitch_coarse"]))
+        if "pitch_fine" in params: changes.append((clip, "pitch_fine", finite_number(params["pitch_fine"], "pitch_fine", -50, 49)))
+        if "gain" in params: changes.append((clip, "gain", finite_number(params["gain"], "gain", 0, 1)))
+        if not changes: raise ValueError("No clip change requested")
+        return self._transaction(changes, lambda: self._clip_record(clip, location=params["location"], clip_index=params["clip_index"]))
 
     def _cmd_get_mixer_state(self, params):
         track, kind, index = self._resolve_track(params)
