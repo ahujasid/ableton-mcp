@@ -93,6 +93,8 @@ DEVICE_SELECTOR_FIELDS = frozenset(("track_index", "track_type", "target_id", "e
 NOTE_GRIDS = ("None", "1/4", "1/8", "1/8T", "1/8+1/8T", "1/16", "1/16T", "1/16+1/16T", "1/32")
 # Device parameters that can silence or quieten a signal (for get_signal_path)
 GAIN_PARAMETER = re.compile(r"gain|volume|output|drive|dry/wet|^mix$|level|makeup", re.I)
+# Application.View names for show / focus / hide
+MAIN_VIEWS = ("Session", "Arranger", "Browser", "Detail", "Detail/Clip", "Detail/DeviceChain")
 ROUTING_FIELDS = (("input_type", "input_routing_type"), ("input_channel", "input_routing_channel"),
                   ("output_type", "output_routing_type"), ("output_channel", "output_routing_channel"))
 
@@ -159,6 +161,8 @@ INTEGRATION_COMMANDS = {
     "set_clip_envelope": ("_cmd_set_clip_envelope", True),
     "clear_clip_envelope": ("_cmd_clear_clip_envelope", True),
     "get_signal_path": ("_cmd_get_signal_path", False),
+    "get_view": ("_cmd_get_view", False),
+    "set_view": ("_cmd_set_view", True),
 }
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -3112,6 +3116,106 @@ class AbletonMCP(ControlSurface):
                                          "Arrangement automation envelopes (only whether a parameter is automated)", "Track Delay",
                                          "anything outside the computer: cables, pedals, power"]
         return out
+
+    # ── View and selection ───────────────────────────────────────────────────
+
+    def _where_track(self, track):
+        if track is None: return None
+        for kind, tracks in (("track", self._song.tracks), ("return", self._song.return_tracks)):
+            for index, candidate in enumerate(tracks):
+                if same_live_object(candidate, track): return self._target_record(candidate, track_type=kind, track_index=index)
+        if same_live_object(self._song.master_track, track): return self._target_record(track, track_type="master")
+        return None
+
+    def _view_record(self):
+        view = self._song.view
+        out = {}
+        def scene():
+            for index, candidate in enumerate(self._song.scenes):
+                if same_live_object(candidate, view.selected_scene): return self._target_record(candidate, scene_index=index)
+        def device():
+            selected = view.selected_track.view.selected_device
+            if selected is None: return None
+            for position, candidate in enumerate(view.selected_track.devices):
+                if same_live_object(candidate, selected): return self._target_record(candidate, device_path=[position])
+            return self._target_record(selected, device_path=None)
+        def slot():
+            highlighted = view.highlighted_clip_slot
+            if highlighted is None: return None
+            # Live highlights the selected track's slot on the selected scene: check that one before walking every slot.
+            tracks, scenes = list(self._song.tracks), list(self._song.scenes)
+            t_index = next((i for i, t in enumerate(tracks) if same_live_object(t, view.selected_track)), None)
+            s_index = next((i for i, c in enumerate(scenes) if same_live_object(c, view.selected_scene)), None)
+            if t_index is not None and s_index is not None and s_index < len(tracks[t_index].clip_slots):
+                candidate = tracks[t_index].clip_slots[s_index]
+                if same_live_object(candidate, highlighted): return {"track_index": t_index, "clip_index": s_index, "has_clip": bool(candidate.has_clip)}
+            for t_index, track in enumerate(tracks):
+                for s_index, candidate in enumerate(track.clip_slots):
+                    if same_live_object(candidate, highlighted): return {"track_index": t_index, "clip_index": s_index, "has_clip": bool(candidate.has_clip)}
+        app_view = self.application().view
+        for key, read in (("selected_track", lambda: self._where_track(view.selected_track)), ("selected_scene", scene),
+                          ("selected_device", device), ("highlighted_clip_slot", slot),
+                          ("detail_clip", lambda: None if view.detail_clip is None else self._target_record(view.detail_clip)),
+                          ("follow_song", lambda: bool(view.follow_song)), ("draw_mode", lambda: bool(view.draw_mode)),
+                          ("visible_views", lambda: [name for name in MAIN_VIEWS if app_view.is_view_visible(name)])):
+            try: out[key] = read()
+            except (AttributeError, RuntimeError, TypeError, ValueError) as error:
+                out[key] = None
+                out.setdefault("unavailable", {})[key] = str(error)
+        return out
+
+    def _cmd_get_view(self, params):
+        if params: raise ValueError("get_view takes no parameters")
+        return self._view_record()
+
+    def _cmd_set_view(self, params):
+        """Select a track, scene, clip slot or device; show, focus or hide a view; Follow and Draw Mode.
+        Changes what Live shows and selects, never the set."""
+        if set(params) - {"track_index", "track_type", "target_id", "scene_index", "clip_index", "device_path", "device_id", "show", "focus", "hide",
+                          "follow_song", "draw_mode"}: raise ValueError("Unknown view field")
+        view, app_view = self._song.view, self.application().view
+        for key in ("show", "focus", "hide"):
+            if key in params and params[key] not in MAIN_VIEWS: raise ValueError(key + " must be one of " + ", ".join(MAIN_VIEWS))
+        for key in ("follow_song", "draw_mode"):
+            if key in params and type(params[key]) is not bool: raise ValueError(key + " must be boolean")
+        track = device = slot = scene = None
+        if "track_index" in params or params.get("track_type") == "master":
+            track, kind, _ = self._resolve_track(params)
+        elif {"clip_index", "device_path", "track_type", "target_id"} & set(params):
+            raise ValueError("Give track_index with track_type, target_id, clip_index or device_path")
+        if "device_id" in params and "device_path" not in params: raise ValueError("device_id needs device_path")
+        if "scene_index" in params and "clip_index" in params and params["scene_index"] != params["clip_index"]:
+            raise ValueError("A highlighted clip slot always sits on the selected scene: give scene_index equal to clip_index, or leave it out")
+        if "scene_index" in params:
+            scenes = list(self._song.scenes)
+            scene = scenes[strict_index(params["scene_index"], "scene_index", len(scenes))]
+        if "clip_index" in params:
+            if kind != "track": raise ValueError("Only regular tracks have clip slots")
+            slots = list(track.clip_slots)
+            slot = slots[strict_index(params["clip_index"], "clip_index", len(slots))]
+        if "device_path" in params: _, device, _ = self._resolve_device(params)
+        requested = set(params)
+        if not requested: raise ValueError("Nothing to do")
+        if scene is not None: view.selected_scene = scene
+        if track is not None: view.selected_track = track
+        if slot is not None: view.highlighted_clip_slot = slot
+        if device is not None: view.select_device(device)
+        for key in ("follow_song", "draw_mode"):
+            if key in params: setattr(view, key, params[key])
+        for key, act in (("hide", app_view.hide_view), ("show", app_view.show_view), ("focus", app_view.focus_view)):
+            if key in params: act(params[key])
+        def report():
+            current = self._view_record()
+            wrong = []
+            if track is not None and not same_live_object(view.selected_track, track): wrong.append("track")
+            if scene is not None and not same_live_object(view.selected_scene, scene): wrong.append("scene")
+            if slot is not None and not same_live_object(view.highlighted_clip_slot, slot): wrong.append("clip slot")
+            if device is not None and not same_live_object(view.selected_track.view.selected_device, device): wrong.append("device")
+            for key in ("follow_song", "draw_mode"):
+                if key in params and current[key] != params[key]: wrong.append(key)
+            if wrong: raise CommandFailure("readback_mismatch", "Live did not apply: " + ", ".join(wrong))
+            return current
+        return DeferredOperation(report)
 
     def _cmd_get_mixer_state(self, params):
         track, kind, index = self._resolve_track(params)
