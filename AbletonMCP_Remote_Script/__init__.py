@@ -1976,8 +1976,10 @@ class AbletonMCP(ControlSurface):
         actions = {"create_track", "create_return_track", "create_scene", "duplicate_track", "duplicate_scene", "duplicate_clip", "delete_track", "delete_scene", "delete_clip", "rename_track", "rename_scene", "rename_clip"}
         if action not in actions:
             raise ValueError("Unsupported structural action")
-        if set(params) - {"action", "track_index", "track_type", "target_id", "expected_track_name", "scene_index", "scene_id", "clip_index", "clip_id", "destination_index", "destination_slot_id", "kind", "name", "clip_length"}:
+        if set(params) - {"action", "track_index", "track_type", "target_id", "expected_track_name", "scene_index", "scene_id", "clip_index", "clip_id", "destination_index", "destination_slot_id", "destination_track_index", "destination_track_id", "kind", "name", "clip_length"}:
             raise ValueError("Unknown structural field")
+        if action != "duplicate_clip" and {"destination_track_index", "destination_track_id"} & set(params):
+            raise ValueError("destination_track_index/destination_track_id go only with duplicate_clip")
         self._check_safety("edit_structure", category="delete" if action.startswith("delete_") else "structure" if action.startswith(("create_", "duplicate_")) else "edit")
         name = params.get("name")
         if name is not None and (not isinstance(name, str) or len(name) > 256):
@@ -2085,6 +2087,16 @@ class AbletonMCP(ControlSurface):
                 if slot.has_clip: raise CommandFailure("delete_unverified", "Clip slot is still occupied")
                 return {"deleted": True}
             return DeferredOperation(deleted)
+        if "destination_track_index" in params:
+            tracks = list(self._song.tracks)
+            dest_track = tracks[strict_index(params["destination_track_index"], "destination_track_index", len(tracks))]
+            self._check_identity(dest_track, params.get("destination_track_id"), True)
+            if getattr(dest_track, "is_foldable", False):
+                raise ValueError("A group track's slots cannot hold clips; pick a MIDI or audio track")
+            if any(bool(getattr(dest_track, attr, False)) != bool(getattr(track, attr, False)) for attr in ("has_midi_input", "has_audio_input")):
+                raise ValueError("A clip copies only between tracks of the same kind (MIDI to MIDI, audio to audio)")
+            slots = dest_track.clip_slots
+        elif "destination_track_id" in params: raise ValueError("destination_track_id goes with destination_track_index")
         dest = slots[strict_index(params.get("destination_index"), "destination_index", len(slots))]
         self._check_identity(dest, params.get("destination_slot_id"), True)
         if dest.has_clip: raise ValueError("Destination clip slot is occupied")
