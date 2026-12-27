@@ -362,6 +362,10 @@ Give feedback, get inspired, and build on top of the MCP: [**Discord**](https://
 
 Contributions are welcome! Please feel free to submit a Pull Request.
 
+Run `uv run --with pytest pytest` before sending one. If you have Live, also run the live tests on a new empty set
+(`ABLETON_MCP_LIVE=1 uv run --with pytest pytest tests/live`, see [docs/live-testing.md](docs/live-testing.md)):
+they check the tools they cover against the real Live, not a fake.
+
 ## Disclaimer
 
 This is a third-party integration and not made by Ableton. Made by [Siddharth](https://x.com/sidahuj).
