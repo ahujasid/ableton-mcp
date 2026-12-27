@@ -127,6 +127,7 @@ INTEGRATION_COMMANDS = {
     "back_to_arrangement": ("_cmd_back_to_arrangement", True),
     "set_device_active": ("_cmd_set_device_active", True),
     "delete_device": ("_cmd_delete_device", True),
+    "move_device": ("_cmd_move_device", True),
 }
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -2192,6 +2193,34 @@ class AbletonMCP(ControlSurface):
                 raise CommandFailure("delete_unverified", "Device deletion not observed; do not automatically retry")
             return {"deleted": True, "device_path": path}
         return DeferredOperation(deleted)
+
+    def _cmd_move_device(self, params):
+        """Move a device to a position on the same or another track, through Song.move_device."""
+        dest_fields = {"destination_track_index", "destination_track_type", "destination_target_id", "destination_index"}
+        if set(params) - DEVICE_SELECTOR_FIELDS - dest_fields: raise ValueError("Unknown device field")
+        track, device, path = self._resolve_device(params, True)
+        source_kind = params.get("track_type", "track")
+        dest_kind = params.get("destination_track_type", source_kind)
+        if "destination_track_index" in params: dest_index = params["destination_track_index"]
+        elif dest_kind == "master": dest_index = 0
+        elif dest_kind == source_kind: dest_index = params.get("track_index", 0)
+        else: raise ValueError("destination_track_index is required when moving to another track type")
+        same_track = dest_kind == source_kind and dest_index == params.get("track_index", 0)
+        try:
+            dest, dkind, dindex = self._resolve_track({"track_index": dest_index, "track_type": dest_kind,
+                "target_id": params.get("destination_target_id", params.get("target_id") if same_track else None)}, True)
+        except IndexError: raise IndexError("destination_track_index out of range")
+        count = len(dest.devices)
+        position = strict_index(params.get("destination_index", count), "destination_index", count + 1)
+        same_container = len(path) == 1 and same_live_object(dest, track)
+        self._song.move_device(device, dest, position)
+        def moved():
+            index = next((i for i, d in enumerate(dest.devices) if same_live_object(d, device)), None)
+            if index is None: raise CommandFailure("move_unverified", "Device not found at the destination; inspect before retrying")
+            if same_container and index == path[0] and position not in (path[0], path[0] + 1):
+                raise CommandFailure("move_unverified", "Device is still at its old position; Live may have refused the move")
+            return self._target_record(device, track_index=dindex, track_type=dkind, device_path=[index])
+        return DeferredOperation(moved)
 
     def _cmd_get_mixer_state(self, params):
         track, kind, index = self._resolve_track(params)
