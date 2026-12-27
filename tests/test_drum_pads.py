@@ -55,3 +55,18 @@ def test_clear_and_refusals(setup, monkeypatch, tmp_path):
     monkeypatch.setenv('ABLETON_MCP_SAFETY_CONFIG', str(off))
     assert inst._execute_command({'type': 'clear_drum_pad', 'params': dict(ids, pad=36, pad_id=pads[36])})['error']['code'] == 'safety_refused'
     assert rack.drum_pads[36].chains
+
+
+def test_include_empty_pads(setup):
+    rs, inst, rack, ids, pads = setup
+    every = inst._cmd_get_rack({'device_path': [0], 'include_empty_pads': True})['drum_pads']
+    assert len(every) == 128 and [p['note'] for p in every if p['chains']] == [36, 38]
+    with pytest.raises(ValueError): inst._cmd_get_rack({'device_path': [0], 'include_empty_pads': 'yes'})
+
+
+def test_include_empty_pads_refused_on_other_racks(setup):
+    rs, inst, rack, ids, pads = setup
+    inst._song.tracks[0].devices.append(types.SimpleNamespace(name='Inst', class_name='InstrumentGroupDevice', parameters=[], can_have_chains=True, chains=[],
+                                                              has_drum_pads=False, visible_macro_count=8, variation_count=0, selected_variation_index=-1))
+    assert inst._cmd_get_rack({'device_path': [1]})['class_name'] == 'InstrumentGroupDevice'
+    with pytest.raises(ValueError, match='Drum Racks'): inst._cmd_get_rack({'device_path': [1], 'include_empty_pads': True})

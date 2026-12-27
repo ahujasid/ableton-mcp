@@ -1842,9 +1842,14 @@ class AbletonMCP(ControlSurface):
         return self._transaction([(parameter, "value", value)], lambda: self._parameter_report(parameter))
 
     def _cmd_get_rack(self, params):
-        _, rack, path = self._resolve_device(params)
-        if not getattr(rack, "can_have_chains", False): raise ValueError("Selected device is not a rack")
-        return self._device_record(rack, path, [128])
+        include_empty = params.get("include_empty_pads", False)
+        if type(include_empty) is not bool: raise ValueError("include_empty_pads must be boolean")
+        _, rack, path = self._resolve_rack(params)
+        if include_empty and not self._is_drum_rack(rack): raise ValueError("include_empty_pads applies to Drum Racks")
+        record = self._device_record(rack, path, [128])
+        if include_empty:
+            record["drum_pads"] = [self._pad_record(pad) for pad in list(rack.drum_pads)[:128]]
+        return record
 
     def _cmd_set_rack_chain(self, params):
         if set(params) - {"track_index", "track_type", "target_id", "expected_track_name", "device_path", "device_index", "device_id", "expected_class", "chain_index", "chain_id", "mute", "solo", "volume", "panning",
