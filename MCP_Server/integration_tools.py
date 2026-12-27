@@ -31,6 +31,7 @@ TOOL_DESCRIPTIONS = {
     "get_undo_state": (False, "Report whether Live's undo history can undo or redo. params: {}."),
     "undo": (True, "Undo the newest step in Live's single undo history (same as Ctrl+Z), whoever made it; each mutating command is one step. params: {}. Refuses when nothing can be undone, and in saved sets unless safety allows saved_set_allow.undo."),
     "redo": (True, "Redo the most recently undone step (same as Ctrl+Shift+Z). params: {}. Refuses when nothing can be redone, and in saved sets unless safety allows saved_set_allow.undo."),
+    "get_track_meters": (False, "Peak input/output meters, sampled up to once per Live tick (samples gives the count). params: optional tracks [{track_index, track_type, target_id}] (default all, at most 128 tracks and 12 returns: truncated=true when more), duration_ms (0..5000, default 1000), threshold (0..1). input_signal/output_signal come from the momentary left/right meters; *_meter_level holds its peak for 1 s (on MIDI tracks it shows note activity) and is used only when left/right are missing. They are null when Live gives no meter: unknown, not silent."),
 }
 
 

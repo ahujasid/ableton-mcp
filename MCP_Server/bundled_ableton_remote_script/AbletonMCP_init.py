@@ -115,6 +115,7 @@ INTEGRATION_COMMANDS = {
     "get_undo_state": ("_cmd_get_undo_state", False),
     "undo": ("_cmd_undo", True),
     "redo": ("_cmd_redo", True),
+    "get_track_meters": ("_cmd_get_track_meters", False),
 }
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -1946,6 +1947,62 @@ class AbletonMCP(ControlSurface):
 
     def _cmd_redo(self, params):
         return self._history_step(params, "redo")
+
+    # ── Track and mixer extras ───────────────────────────────────────────────
+
+    def _cmd_get_track_meters(self, params):
+        """Peak meters sampled once per Live tick, without blocking Live's thread."""
+        if set(params) - {"tracks", "duration_ms", "threshold"}: raise ValueError("Unknown meter field")
+        duration = finite_number(params.get("duration_ms", 1000), "duration_ms", 0, 5000)
+        threshold = finite_number(params.get("threshold", .001), "threshold", 0, 1)
+        wanted = params.get("tracks")
+        truncated = False
+        if wanted is None:
+            song = self._song
+            truncated = len(song.tracks) > 128 or len(song.return_tracks) > 12
+            targets = [(t, "track", i) for i, t in enumerate(song.tracks[:128])] + \
+                      [(t, "return", i) for i, t in enumerate(song.return_tracks[:12])] + [(song.master_track, "master", 0)]
+        else:
+            if not isinstance(wanted, list) or not 1 <= len(wanted) <= 64 or not all(isinstance(w, dict) for w in wanted):
+                raise ValueError("tracks must list 1..64 {track_index, track_type} objects")
+            for w in wanted:
+                if set(w) - {"track_index", "track_type", "target_id", "expected_track_name"}:
+                    raise ValueError("Unknown track field in tracks")
+                if w.get("track_type", "track") != "master" and "track_index" not in w:
+                    raise ValueError("Each tracks entry needs track_index (or track_type master)")
+            targets = [self._resolve_track(w) for w in wanted]
+        fields = ("input_meter_left", "input_meter_right", "input_meter_level",
+                  "output_meter_left", "output_meter_right", "output_meter_level")
+        peaks = [dict((f, None) for f in fields) for _ in targets]
+        errors = [{} for _ in targets]
+        state = {"samples": 0, "end": _command_clock() + duration / 1000.0}
+        def step():
+            for n, (track, kind, index) in enumerate(targets):
+                for f in fields:
+                    if f in errors[n]: continue
+                    try: value = finite_number(float(getattr(track, f)), f, 0, 1)
+                    except (AttributeError, RuntimeError, TypeError, ValueError) as error:
+                        errors[n][f] = str(error) or error.__class__.__name__
+                        continue
+                    peaks[n][f] = value if peaks[n][f] is None else max(peaks[n][f], value)
+            state["samples"] += 1
+            if _command_clock() < state["end"]: return _WAIT_FOR_TICK
+            out = []
+            for n, (track, kind, index) in enumerate(targets):
+                entry = self._target_record(track, track_type=kind, track_index=index, peaks=peaks[n])
+                for side in ("input", "output"):
+                    # left/right are momentary. *_meter_level holds its peak for 1 s (and on MIDI
+                    # tracks shows note activity), so it decides only when left/right are missing.
+                    known = [peaks[n][side + "_meter_" + s] for s in ("left", "right") if peaks[n][side + "_meter_" + s] is not None]
+                    if not known and peaks[n][side + "_meter_level"] is not None:
+                        known = [peaks[n][side + "_meter_level"]]
+                    # null = Live gave no meter for this side: unknown, never "silent".
+                    entry[side + "_signal"] = max(known) > threshold if known else None
+                if errors[n]: entry["unavailable"] = errors[n]
+                out.append(entry)
+            return {"duration_ms": duration, "samples": state["samples"], "threshold": threshold,
+                    "tracks": out, "truncated": truncated}
+        return DeferredOperation(step, max_ticks=int(duration / 10) + 20)
 
     def _cmd_get_mixer_state(self, params):
         track, kind, index = self._resolve_track(params)
