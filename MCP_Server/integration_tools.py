@@ -45,6 +45,8 @@ TOOL_DESCRIPTIONS = {
     "set_device_routing": (True, "Set a device's sidechain input by exact available names. params: track_index, track_type, target_id, device_path, device_id, input_type and/or input_channel. Change the type first, read its channels, then set a channel."),
     "set_plugin_preset": (True, "Select a VST/AU plugin's preset by index or exact name (get_device_chain lists a plugin's presets and selected_preset_index). params: track_index, track_type, target_id, device_path, device_id, preset."),
     "insert_rack_chain": (True, "Add an empty chain to an Instrument, Audio Effect or MIDI Effect Rack (Live 12.3+; not Drum Racks). params: track_index, track_type, target_id, device_path, device_id, optional index and name. Returns the chain's index and target_id; insert_device with chain_path then fills it."),
+    "rack_macros": (True, 'Rack macros and variations. params: track_index, track_type, target_id, device_path, device_id, action: add_macro | remove_macro (1..16 visible) | randomize | store_variation | recall_variation (with variation index) | recall_last_variation. add_macro, remove_macro and store_variation are checked after a tick; recall_variation reports the selected index; randomize and recall_last_variation are not verified. get_rack reports visible_macro_count, variation_count, selected_variation_index.'),
+    "delete_rack_variation": (True, 'Delete one stored macro variation by index. params: track_index, track_type, target_id, device_path, device_id, variation. Delete safety category.'),
 }
 
 

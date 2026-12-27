@@ -133,6 +133,8 @@ INTEGRATION_COMMANDS = {
     "set_device_routing": ("_cmd_set_device_routing", True),
     "set_plugin_preset": ("_cmd_set_plugin_preset", True),
     "insert_rack_chain": ("_cmd_insert_rack_chain", True),
+    "rack_macros": ("_cmd_rack_macros", True),
+    "delete_rack_variation": ("_cmd_delete_rack_variation", True),
 }
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -250,7 +252,7 @@ def apply_changes(changes):
 # Safety categories adapted from PR #155; strict validation and host enforcement.
 SAFETY_CATEGORIES = ("delete", "playback", "mixer", "routing", "structure", "edit", "undo")
 SAFETY_COMMANDS = {
-    "delete": set(("delete_track", "delete_clip", "clear_notes_from_clip", "delete_device", "delete_scene", "remove_notes", "delete_arrangement_clip", "clear_drum_pad")),
+    "delete": set(("delete_track", "delete_clip", "clear_notes_from_clip", "delete_device", "delete_scene", "remove_notes", "delete_arrangement_clip", "clear_drum_pad", "delete_rack_variation")),
     "playback": set(("start_playback", "stop_playback", "fire_clip", "stop_clip", "fire_scene", "stop_all_clips", "jump_to_cue", "back_to_arrangement")),
     "mixer": set(("set_track_mixer", "set_rack_chain")),
     "routing": set(("set_track_routing", "set_track_monitoring", "set_device_routing")),
@@ -1568,6 +1570,9 @@ class AbletonMCP(ControlSurface):
                 result.setdefault("unavailable", {})["presets"] = str(error)
         result["can_have_chains"] = bool(getattr(device, "can_have_chains", False))
         if result["can_have_chains"]:
+            for key in ("visible_macro_count", "variation_count", "selected_variation_index"):
+                try: result[key] = int(getattr(device, key))
+                except (AttributeError, RuntimeError, TypeError, ValueError): result[key] = None
             chains = device.chains
             result["chains"] = []
             if depth < 4:
@@ -2368,6 +2373,58 @@ class AbletonMCP(ControlSurface):
                 return self._target_record(owned, device_path=path, chain_index=index)
             except Exception as error:
                 raise left_in_set(error)
+        return DeferredOperation(report)
+
+    def _rack_state(self, rack, path):
+        return self._target_record(rack, device_path=path, visible_macro_count=int(rack.visible_macro_count),
+                                   variation_count=int(rack.variation_count), selected_variation_index=int(rack.selected_variation_index))
+
+    def _cmd_rack_macros(self, params):
+        """Macro count, randomize, and stored macro variations."""
+        if set(params) - DEVICE_SELECTOR_FIELDS - {"action", "variation"}: raise ValueError("Unknown rack field")
+        track, rack, path = self._resolve_rack(params, True)
+        action = params.get("action")
+        if "variation" in params and action != "recall_variation": raise ValueError("variation applies only to recall_variation")
+        macros, variations = int(rack.visible_macro_count), int(rack.variation_count)
+        expect = None
+        if action == "add_macro":
+            if macros >= 16: raise ValueError("All 16 macros are already visible")
+            rack.add_macro(); expect = ("visible_macro_count", lambda n: n > macros)
+        elif action == "remove_macro":
+            if macros <= 1: raise ValueError("A rack keeps at least one macro")
+            rack.remove_macro(); expect = ("visible_macro_count", lambda n: n < macros)
+        elif action == "randomize":
+            rack.randomize_macros()
+        elif action == "store_variation":
+            rack.store_variation(); expect = ("variation_count", lambda n: n == variations + 1)
+        elif action == "recall_variation":
+            index = strict_index(params.get("variation"), "variation", variations)
+            rack.selected_variation_index = index
+            rack.recall_selected_variation(); expect = ("selected_variation_index", lambda n: n == index)
+        elif action == "recall_last_variation":
+            if not variations: raise ValueError("This rack has no stored variations")
+            rack.recall_last_used_variation()
+        else:
+            raise ValueError("action must be add_macro, remove_macro, randomize, store_variation, recall_variation or recall_last_variation")
+        def report():
+            state = self._rack_state(rack, path)
+            # Live 12 shows macros in pairs: add_macro went from 8 to 10 visible.
+            if expect and not expect[1](state[expect[0]]):
+                raise CommandFailure("mutation_failed", "Live did not apply " + action, {expect[0]: state[expect[0]]})
+            return dict(state, action=action)
+        return DeferredOperation(report)
+
+    def _cmd_delete_rack_variation(self, params):
+        if set(params) - DEVICE_SELECTOR_FIELDS - {"variation"}: raise ValueError("Unknown rack field")
+        track, rack, path = self._resolve_rack(params, True)
+        count = int(rack.variation_count)
+        rack.selected_variation_index = strict_index(params.get("variation"), "variation", count)
+        rack.delete_selected_variation()
+        def report():
+            state = self._rack_state(rack, path)
+            if state["variation_count"] != count - 1:
+                raise CommandFailure("delete_unverified", "Variation deletion not observed; do not automatically retry")
+            return dict(state, deleted=True)
         return DeferredOperation(report)
 
     def _cmd_get_mixer_state(self, params):
