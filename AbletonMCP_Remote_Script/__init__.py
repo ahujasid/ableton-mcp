@@ -138,6 +138,8 @@ INTEGRATION_COMMANDS = {
     "set_drum_pad": ("_cmd_set_drum_pad", True),
     "copy_drum_pad": ("_cmd_copy_drum_pad", True),
     "clear_drum_pad": ("_cmd_clear_drum_pad", True),
+    "get_scenes": ("_cmd_get_scenes", False),
+    "set_scene": ("_cmd_set_scene", True),
 }
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -2517,6 +2519,74 @@ class AbletonMCP(ControlSurface):
             if len(pad.chains): raise CommandFailure("delete_unverified", "Pad still has chains; do not automatically retry")
             return dict(self._pad_record(pad), device_path=path)
         return DeferredOperation(cleared)
+
+    # ── Scenes ───────────────────────────────────────────────────────────────
+
+    def _scene_record(self, scene, index):
+        out = self._target_record(scene, scene_index=index)
+        # Live reads a scene's tempo / time signature as -1 while its switch is off: report null instead.
+        def enabled_only(switch, read):
+            return lambda: read() if out.get(switch) else None
+        for key, read in (("is_empty", lambda: bool(scene.is_empty)), ("color_index", lambda: int(scene.color_index)),
+                          ("tempo_enabled", lambda: bool(scene.tempo_enabled)),
+                          ("tempo", enabled_only("tempo_enabled", lambda: finite_number(float(scene.tempo), "tempo"))),
+                          ("time_signature_enabled", lambda: bool(scene.time_signature_enabled)),
+                          ("time_signature_numerator", enabled_only("time_signature_enabled", lambda: int(scene.time_signature_numerator))),
+                          ("time_signature_denominator", enabled_only("time_signature_enabled", lambda: int(scene.time_signature_denominator)))):
+            try: out[key] = read()
+            except (AttributeError, RuntimeError, TypeError, ValueError) as error:
+                out[key] = None
+                out.setdefault("unavailable", {})[key] = str(error)
+        return out
+
+    def _cmd_get_scenes(self, params):
+        limit = strict_index(params.get("limit", 128), "limit")
+        if set(params) - {"limit"}: raise ValueError("Unknown get_scenes field")
+        if not 1 <= limit <= 256: raise ValueError("limit must be 1..256")
+        scenes = list(self._song.scenes)
+        return {"scenes": [self._scene_record(s, i) for i, s in enumerate(scenes[:limit])], "truncated": len(scenes) > limit}
+
+    def _cmd_set_scene(self, params):
+        """A scene's own tempo, time signature and colour (rename with edit_structure)."""
+        if set(params) - {"scene_index", "scene_id", "tempo", "tempo_enabled", "time_signature_numerator",
+                          "time_signature_denominator", "time_signature_enabled", "color_index"}: raise ValueError("Unknown scene field")
+        scene, index = self._resolve_scene(params)
+        changes, restore = [], []
+        for key in ("tempo_enabled", "time_signature_enabled"):
+            if key in params:
+                if type(params[key]) is not bool: raise ValueError(key + " must be boolean")
+                changes.append((scene, key, params[key]))
+        # A value reads back -1 while its switch is off, so only set values whose switch ends up on.
+        if "tempo" in params and not params.get("tempo_enabled", bool(scene.tempo_enabled)):
+            raise ValueError("tempo needs tempo_enabled: pass tempo_enabled true")
+        if ("time_signature_numerator" in params or "time_signature_denominator" in params) and not params.get(
+                "time_signature_enabled", bool(scene.time_signature_enabled)):
+            raise ValueError("time signature needs time_signature_enabled: pass time_signature_enabled true")
+        if "tempo" in params:
+            changes.append((scene, "tempo", finite_number(params["tempo"], "tempo", 20, 999)))
+        if "time_signature_numerator" in params:
+            n = strict_index(params["time_signature_numerator"], "time_signature_numerator")
+            if not 1 <= n <= 99: raise ValueError("time_signature_numerator must be 1..99")
+            changes.append((scene, "time_signature_numerator", n))
+        if "time_signature_denominator" in params:
+            d = strict_index(params["time_signature_denominator"], "time_signature_denominator")
+            if d not in (1, 2, 4, 8, 16): raise ValueError("time_signature_denominator must be 1, 2, 4, 8 or 16")
+            changes.append((scene, "time_signature_denominator", d))
+        if "color_index" in params:
+            c = strict_index(params["color_index"], "color_index")
+            if c > 69: raise ValueError("color_index must be 0..69")
+            changes.append((scene, "color_index", c))
+        if not changes: raise ValueError("No scene change requested")
+        # Rollback restores the switch first and an old value only if its switch was on (never write -1).
+        for switch, values in (("tempo_enabled", ("tempo",)),
+                               ("time_signature_enabled", ("time_signature_numerator", "time_signature_denominator"))):
+            touched = [k for k in values if k in params]
+            if switch in params or touched:
+                was_on = bool(getattr(scene, switch))
+                restore.append((scene, switch, was_on))
+                if was_on: restore.extend((scene, k, getattr(scene, k)) for k in touched)
+        if "color_index" in params: restore.append((scene, "color_index", scene.color_index))
+        return self._transaction(changes, lambda: self._scene_record(scene, index), restore_changes=restore)
 
     def _cmd_get_mixer_state(self, params):
         track, kind, index = self._resolve_track(params)
