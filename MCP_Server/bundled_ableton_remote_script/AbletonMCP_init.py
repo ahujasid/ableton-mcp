@@ -149,6 +149,8 @@ INTEGRATION_COMMANDS = {
     "remove_notes": ("_cmd_remove_notes", True),
     "edit_notes": ("_cmd_edit_notes", True),
     "capture_midi": ("_cmd_capture_midi", True),
+    "create_arrangement_clip": ("_cmd_create_arrangement_clip", True),
+    "delete_arrangement_clip": ("_cmd_delete_arrangement_clip", True),
 }
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -288,7 +290,7 @@ SAFETY_COMMANDS = {
     "playback": set(("start_playback", "stop_playback", "fire_clip", "stop_clip", "fire_scene", "stop_all_clips", "jump_to_cue", "back_to_arrangement")),
     "mixer": set(("set_track_mixer", "set_rack_chain")),
     "routing": set(("set_track_routing", "set_track_monitoring", "set_device_routing")),
-    "structure": set(("create_midi_track", "create_audio_track", "create_clip", "create_audio_clip", "duplicate_track", "create_return_track", "create_scene", "duplicate_scene", "move_device", "load_browser_item", "load_instrument_or_effect", "map_rack_magnitude", "duplicate_session_clip_to_arrangement", "insert_device", "insert_rack_chain", "copy_drum_pad", "capture_midi")),
+    "structure": set(("create_midi_track", "create_audio_track", "create_clip", "create_audio_clip", "duplicate_track", "create_return_track", "create_scene", "duplicate_scene", "move_device", "load_browser_item", "load_instrument_or_effect", "map_rack_magnitude", "duplicate_session_clip_to_arrangement", "insert_device", "insert_rack_chain", "copy_drum_pad", "capture_midi", "create_arrangement_clip")),
     "undo": set(("undo", "redo")),
 }
 
@@ -2788,6 +2790,58 @@ class AbletonMCP(ControlSurface):
             raise CommandFailure("nothing_to_capture", "Live has no recently played MIDI to capture")
         self._song.capture_midi()
         return {"capture_requested": True}
+
+    # ── Arrangement clips ────────────────────────────────────────────────────
+
+    def _arrangement_index(self, track, clip):
+        index = next((i for i, c in enumerate(track.arrangement_clips) if same_live_object(c, clip)), None)
+        if index is None: raise CommandFailure("stale_target", "The clip is no longer in the Arrangement")
+        return index
+
+    def _cmd_create_arrangement_clip(self, params):
+        """An empty MIDI clip, or an audio clip from a file, at start_time in the Arrangement."""
+        if set(params) - {"track_index", "track_type", "target_id", "expected_track_name", "start_time", "length", "file_path", "name"}:
+            raise ValueError("Unknown clip field")
+        track, kind, index = self._resolve_track(params, True)
+        if kind != "track": raise ValueError("Arrangement clips go on regular tracks")
+        start = finite_number(params.get("start_time", 0), "start_time", 0, 1e6)
+        name = params.get("name")
+        if name is not None and (not isinstance(name, str) or len(name) > 256): raise ValueError("name must be a string of at most 256 characters")
+        if "file_path" in params:
+            path = params["file_path"]
+            if "length" in params: raise ValueError("length applies to MIDI clips; an audio clip takes the file's length")
+            if not isinstance(path, str) or not path or len(path) > 4096: raise ValueError("file_path must be a non-empty string")
+            if not getattr(track, "has_audio_input", False): raise ValueError("Audio clips need an audio track")
+            create = lambda: track.create_audio_clip(path, start)
+        else:
+            length = finite_number(params.get("length", 4), "length", .001, 1e5)
+            if not getattr(track, "has_midi_input", False): raise ValueError("MIDI clips need a MIDI track; give file_path on an audio track")
+            create = lambda: track.create_midi_clip(start, length)
+        owned = self._create_owned(lambda: track.arrangement_clips, create, track.delete_clip)
+        def cleanup(failed):
+            if failed and any(same_live_object(owned, c) for c in track.arrangement_clips): track.delete_clip(owned)
+        if name is not None:
+            try: owned.name = name
+            except Exception:
+                cleanup(True)
+                raise
+        return DeferredOperation(lambda: self._clip_record(owned, location="arrangement", clip_index=self._arrangement_index(track, owned),
+                                                           start_time=float(owned.start_time), name=str(owned.name)), cleanup)
+
+    def _cmd_delete_arrangement_clip(self, params):
+        if set(params) - {"track_index", "track_type", "target_id", "expected_track_name", "clip_index", "clip_id", "location"}:
+            raise ValueError("Unknown clip field")
+        if params.get("location", "arrangement") != "arrangement": raise ValueError("delete_arrangement_clip deletes Arrangement clips")
+        params = dict(params, location="arrangement")
+        track, _, _ = self._resolve_track(params, True)
+        clip = self._addressed_clip(params, True, midi=False)
+        track.delete_clip(clip)
+        def deleted():
+            # Live returns without error and deletes nothing in some cases (take-lane clips): check.
+            if any(same_live_object(clip, c) for c in track.arrangement_clips):
+                raise CommandFailure("delete_unverified", "Clip is still in the Arrangement; do not automatically retry")
+            return {"deleted": True}
+        return DeferredOperation(deleted)
 
     def _cmd_get_mixer_state(self, params):
         track, kind, index = self._resolve_track(params)
