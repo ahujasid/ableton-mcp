@@ -119,6 +119,7 @@ INTEGRATION_COMMANDS = {
     "get_automation_overrides": ("_cmd_get_automation_overrides", False),
     "re_enable_automation": ("_cmd_re_enable_automation", True),
     "set_track_monitoring": ("_cmd_set_track_monitoring", True),
+    "set_track_look": ("_cmd_set_track_look", True),
 }
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -2089,6 +2090,25 @@ class AbletonMCP(ControlSurface):
         if kind != "track" or not getattr(track, "can_be_armed", False): raise ValueError("This track has no monitoring setting")
         return self._transaction([(track, "current_monitoring_state", states.index(params["state"]))],
             lambda: self._target_record(track, track_type=kind, track_index=index, monitoring=states[int(track.current_monitoring_state)]))
+
+    def _cmd_set_track_look(self, params):
+        if set(params) - {"track_index", "track_type", "target_id", "expected_track_name", "color_index", "folded"}: raise ValueError("Unknown track look field")
+        track, kind, index = self._resolve_track(params, True)
+        changes = []
+        if "color_index" in params:
+            color = strict_index(params["color_index"], "color_index")
+            if color > 69: raise ValueError("color_index must be 0..69")
+            changes.append((track, "color_index", color))
+        if "folded" in params:
+            if type(params["folded"]) is not bool: raise ValueError("folded must be boolean")
+            if not getattr(track, "is_foldable", False): raise ValueError("Only group tracks can be folded")
+            changes.append((track, "fold_state", int(params["folded"])))
+        if not changes: raise ValueError("Give color_index and/or folded")
+        def report():
+            out = self._target_record(track, track_type=kind, track_index=index, color_index=int(track.color_index))
+            if getattr(track, "is_foldable", False): out["folded"] = bool(track.fold_state)
+            return out
+        return self._transaction(changes, report)
 
     def _cmd_get_mixer_state(self, params):
         track, kind, index = self._resolve_track(params)

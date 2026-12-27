@@ -35,6 +35,7 @@ TOOL_DESCRIPTIONS = {
     "get_automation_overrides": (False, "List mixer parameters (volume, pan, split pans, Track On, sends, and the master's tempo, crossfader and cue volume) and device parameters (including devices in rack chains, with device_path) whose automation is overridden (or also playing, with include_playing=true), and whether Re-Enable Automation is lit."),
     "re_enable_automation": (True, "Re-enable overridden automation: no params = song-wide (Live's button; reports the button state, not checked per parameter); or one track with track_index, track_type, target_id, checked per parameter after a tick."),
     "set_track_monitoring": (True, "Set monitoring on an armable audio or MIDI track (not group, return or master tracks). params: track_index, target_id, state (in|auto|off)."),
+    "set_track_look": (True, "Track colour and group folding. params: track_index, track_type, target_id, color_index (0..69) and/or folded (boolean, group tracks)."),
 }
 
 
