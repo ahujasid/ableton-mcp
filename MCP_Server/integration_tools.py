@@ -28,6 +28,9 @@ TOOL_DESCRIPTIONS = {
     "set_track_routing": (True, "Guarded routing edit. params: track_index, track_type, target_id, input_type/input_channel/output_type/output_channel (exact available names). Type and dependent channel changes require separate calls with an intervening read; unsafe compound requests fail before any write."),
     "get_mixer_state": (False, "Read one track/return/master mixer and its target_id. params: track_index (default 0), track_type (track|return|master). Pan and dB displays are separate; silence is JSON null plus silence=true."),
     "set_track_mixer": (True, "Guarded mixer edit. params: track_index, track_type, target_id from get_mixer_state; volume (parameter units) OR volume_db (number or 'silence'), panning, sends (index strings to values), mute/solo/arm booleans, optional exclusive_solo. Every field is preflighted; failures report rollback status."),
+    "get_undo_state": (False, "Report whether Live's undo history can undo or redo. params: {}."),
+    "undo": (True, "Undo the newest step in Live's single undo history (same as Ctrl+Z), whoever made it; each mutating command is one step. params: {}. Refuses when nothing can be undone, and in saved sets unless safety allows saved_set_allow.undo."),
+    "redo": (True, "Redo the most recently undone step (same as Ctrl+Shift+Z). params: {}. Refuses when nothing can be redone, and in saved sets unless safety allows saved_set_allow.undo."),
 }
 
 

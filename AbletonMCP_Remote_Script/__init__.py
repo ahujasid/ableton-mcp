@@ -112,6 +112,9 @@ INTEGRATION_COMMANDS = {
     "set_track_routing": ("_cmd_set_track_routing", True),
     "get_mixer_state": ("_cmd_get_mixer_state", False),
     "set_track_mixer": ("_cmd_set_track_mixer", True),
+    "get_undo_state": ("_cmd_get_undo_state", False),
+    "undo": ("_cmd_undo", True),
+    "redo": ("_cmd_redo", True),
 }
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -164,6 +167,15 @@ def same_live_object(left, right):
         return bool(left == right)
     except Exception:
         return False
+
+
+def identity_key(obj):
+    """A hashable key from Live's own object pointer, or None when there is none (offline fakes)."""
+    try:
+        ptr = obj._live_ptr
+    except Exception:
+        return None
+    return (type(obj), ptr) if isinstance(ptr, int) and not isinstance(ptr, bool) else None
 
 
 def values_equal(left, right):
@@ -236,7 +248,7 @@ def validate_safety_config(raw):
     if set(raw) - allowed:
         raise ValueError("Unknown safety configuration fields")
     cfg = {"read_only": False, "allow": dict((c, c != "delete") for c in SAFETY_CATEGORIES),
-           "saved_set_allow": {"delete": False}, "deny_commands": [], "allow_commands": []}
+           "saved_set_allow": {"delete": False, "undo": False}, "deny_commands": [], "allow_commands": []}
     if "read_only" in raw:
         if type(raw["read_only"]) is not bool:
             raise ValueError("read_only must be a JSON boolean")
@@ -771,6 +783,7 @@ class AbletonMCP(ControlSurface):
         with self._command_lock:
             self._command_stopped = True
             self._target_identities = []
+            self._identity_index, self._identity_keys = {}, {}
             for request in self._command_requests:
                 request.cancel("Remote Script disconnected")
             clients = list(self._clients)
@@ -1369,9 +1382,11 @@ class AbletonMCP(ControlSurface):
                 if state["visited"] >= max_nodes: return result("node_limit")
                 if len(state["results"]) >= max_results: return result("result_limit")
                 if not stack: return result()
-                try: item, path, depth = next(stack[-1])
+                # Breadth-first: a device folder's name is found before any
+                # folder's presets, which can hold hundreds of items.
+                try: item, path, depth = next(stack[0])
                 except StopIteration:
-                    stack.pop(); continue
+                    stack.pop(0); continue
                 state["visited"] += 1
                 try:
                     name = str(item.name)
@@ -1567,7 +1582,11 @@ class AbletonMCP(ControlSurface):
             return finite_number(param.min + matches[0], "parameter", param.min, param.max)
         target, unit = self._parse_display(wanted)
         def read(value):
-            number, found_unit = self._parse_display(str(param.str_for_value(value)))
+            text = str(param.str_for_value(value))
+            # Live shows a dB control at its minimum as "-inf dB" (Utility, sends).
+            if unit == "db" and re.fullmatch(r"\s*-inf\s*dB\s*", text, re.I):
+                return float("-inf")
+            number, found_unit = self._parse_display(text)
             if found_unit != unit: raise ValueError("Display units do not match")
             return number
         low, high = float(param.min), float(param.max)
@@ -1580,7 +1599,9 @@ class AbletonMCP(ControlSurface):
             middle = (low + high) / 2
             if (read(middle) < target) == increasing: low = middle
             else: high = middle
-        value = (low + high) / 2
+        # Displays are rounded: the bracket's ends straddle a display step, and
+        # its midpoint may show the wrong side of it. Take the end that matches.
+        value = min((high, low) if increasing else (low, high), key=lambda v: abs(read(v) - target))
         if abs(read(value) - target) > max(1e-6, abs(target) * .001):
             raise ValueError("Display value cannot be resolved without ambiguity")
         return value
@@ -1906,6 +1927,26 @@ class AbletonMCP(ControlSurface):
             out.update({"mute": bool(track.mute), "solo": bool(track.solo), "arm": self._safe_arm(track)})
         return out
 
+    def _cmd_get_undo_state(self, params):
+        return {"can_undo": bool(self._song.can_undo), "can_redo": bool(self._song.can_redo)}
+
+    def _history_step(self, params, kind):
+        # Live keeps one history for everything: this reverts the newest step,
+        # whoever made it. Each mutating command is one step (see _execute_command).
+        if params:
+            raise ValueError(kind + " takes no parameters")
+        if not getattr(self._song, "can_" + kind):
+            raise CommandFailure("nothing_to_" + kind, "Nothing to " + kind)
+        getattr(self._song, kind)()
+        done = "undone" if kind == "undo" else "redone"
+        return DeferredOperation(lambda: dict(self._cmd_get_undo_state({}), **{done: True}), max_ticks=4)
+
+    def _cmd_undo(self, params):
+        return self._history_step(params, "undo")
+
+    def _cmd_redo(self, params):
+        return self._history_step(params, "redo")
+
     def _cmd_get_mixer_state(self, params):
         track, kind, index = self._resolve_track(params)
         return self._mixer_record(track, kind, index)
@@ -2018,13 +2059,30 @@ class AbletonMCP(ControlSurface):
         # Equality matters: Live may return distinct Python wrappers for one LOM object.
         if not hasattr(self, "_target_identities"):
             self._target_identities = []
-        for token, known in self._target_identities:
-            if same_live_object(known, obj):
-                return token
+        if not hasattr(self, "_identity_index"):
+            self._identity_index, self._identity_keys = {}, {}
+        key = identity_key(obj)
+        if key is not None:
+            # Live objects are found by their pointer: scanning every known object with Live's == costs
+            # seconds once a read lists a few thousand parameters. == still confirms the match.
+            hit = self._identity_index.get(key)
+            if hit is not None and same_live_object(hit[1], obj):
+                return hit[0]
+        else:
+            kind = type(obj)
+            for token, known in self._target_identities:
+                if type(known) is kind and same_live_object(known, obj):
+                    return token
         token = uuid.uuid4().hex
         self._target_identities.append((token, obj))
+        if key is not None:
+            self._identity_index[key] = (token, obj)
+            self._identity_keys[token] = key
         if len(self._target_identities) > MAX_TARGET_IDENTITIES:
-            self._target_identities.pop(0)
+            old_token, _ = self._target_identities.pop(0)
+            old_key = self._identity_keys.pop(old_token, None)
+            if old_key is not None and self._identity_index.get(old_key, (None,))[0] == old_token:
+                del self._identity_index[old_key]
         return token
 
     def _check_identity(self, obj, token, required=False):
