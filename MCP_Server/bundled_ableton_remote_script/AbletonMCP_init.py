@@ -126,6 +126,7 @@ INTEGRATION_COMMANDS = {
     "set_track_look": ("_cmd_set_track_look", True),
     "back_to_arrangement": ("_cmd_back_to_arrangement", True),
     "set_device_active": ("_cmd_set_device_active", True),
+    "delete_device": ("_cmd_delete_device", True),
 }
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -2173,6 +2174,24 @@ class AbletonMCP(ControlSurface):
         value = float(switch.max if params["active"] else switch.min)
         return self._transaction([(switch, "value", value)], lambda: self._target_record(device, device_path=path,
             device_on=switch.value > (switch.min + switch.max) / 2.0, is_active=bool(device.is_active)))
+
+    def _device_parent(self, track, path):
+        """The track or rack chain holding the device at path, and its index there."""
+        parent = track
+        for offset in range(1, len(path), 2):
+            parent = parent.devices[path[offset - 1]].chains[path[offset]]
+        return parent, path[-1]
+
+    def _cmd_delete_device(self, params):
+        if set(params) - DEVICE_SELECTOR_FIELDS: raise ValueError("Unknown device field")
+        track, device, path = self._resolve_device(params, True)
+        parent, index = self._device_parent(track, path)
+        parent.delete_device(index)
+        def deleted():
+            if any(same_live_object(device, d) for d in parent.devices):
+                raise CommandFailure("delete_unverified", "Device deletion not observed; do not automatically retry")
+            return {"deleted": True, "device_path": path}
+        return DeferredOperation(deleted)
 
     def _cmd_get_mixer_state(self, params):
         track, kind, index = self._resolve_track(params)

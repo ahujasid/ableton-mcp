@@ -38,6 +38,7 @@ TOOL_DESCRIPTIONS = {
     "set_track_look": (True, "Track colour and group folding. params: track_index, track_type, target_id, color_index (0..69) and/or folded (boolean, group tracks)."),
     "back_to_arrangement": (True, "Turn off Back to Arrangement so the Arrangement plays again after Session clips were launched (during playback this stops the launched Session clips; playback safety category). params: {}."),
     "set_device_active": (True, 'Switch a device on or off (its Device On button). params: track_index, track_type, target_id, device_path, device_id, active (boolean). Reports device_on and is_active (false also when a containing rack is off).'),
+    "delete_device": (True, 'Delete one identified device, also inside a rack chain. params: track_index, track_type, target_id, device_path, device_id. In the delete safety category (off by default); verified after a tick; undo restores it.'),
 }
 
 
