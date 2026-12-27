@@ -16,6 +16,7 @@ PREFIX = "mcp-live"
 DEFAULT_TRACK = re.compile(r"^\d+-(MIDI|Audio)$")
 MAX_DEFAULT_TRACKS = 4
 READ_PREFIXES = ("get_", "check_", "search_")
+COMMANDS_PER_TOOL = {"load_drum_kit": 2}
 
 
 class LiveToolError(RuntimeError):
@@ -57,7 +58,8 @@ class LiveMcp(object):
 
     def text(self, tool, **args):
         if not tool.startswith(READ_PREFIXES):
-            self.writes += 1
+            # One undo step per Remote Script command; some tools send several.
+            self.writes += COMMANDS_PER_TOOL.get(tool, 1)
         res = self.rpc("tools/call", {"name": tool, "arguments": args})
         text = "\n".join(b.get("text", "") for b in res.get("content", []))
         if res.get("isError") or text.startswith("Error"):

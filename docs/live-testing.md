@@ -12,6 +12,14 @@ ABLETON_MCP_LIVE=1 uv run --with pytest pytest tests/live -v
 
 Without `ABLETON_MCP_LIVE=1` these tests are skipped, so `pytest` stays offline.
 
+Optional settings for the core-tool checks:
+- `ABLETON_MCP_LIVE_PATHS=wine` hands Live `Z:\...` paths, for Live under Wine.
+- `ABLETON_MCP_LIVE_TMP=<dir>` sets where test audio files are written.
+
+`analyze_audio_file` is checked only when the `[analysis]` extra is installed.
+`record_audio` needs macOS and a loopback device, so it is not covered. The dataset
+tools are never called.
+
 ## Why fakes are not enough
 
 The unit tests replace Live with `SimpleNamespace` objects, and they should stay:
@@ -36,6 +44,13 @@ Run on Live 12.4.16 (Windows build under Wine, Linux) against `main` at b13266a:
 | Find and load Live's **Utility** and **Simpler** with `search_browser` | No results: it hit `time_limit` after 313 nodes, and only 732 nodes even at the 5 s maximum | Depth-first walk: it went into the first device folder's presets and used up its budget long before reaching "Utility" | Breadth-first, a two-token change; a device folder's name now comes before anyone's presets |
 | `set_device_parameter_value(display_value="-6 dB")` on Utility's Output | `Unsupported or ambiguous display unit` | Sampling the range reads `-inf dB` at the bottom, which `_parse_display` rejects | `-inf dB` is read as minus infinity when converting dB |
 | Same control, once `-inf` parses | The midpoint of the final bisection bracket can show the wrong side of a 0.01 dB display step, missing the 0.1% tolerance | The midpoint is returned instead of the end of the bracket that matches the display | Returns whichever end of the bracket displays closest to the target |
+
+A second pass covered the original core tools (`tests/live/test_live_core_tools.py`)
+and found one more:
+
+| Check | On `main` | Cause | Fixed here |
+|---|---|---|---|
+| `load_drum_kit(rack_uri=Drum Rack, kit_path="drums")` | "Host completion was not observed; outcome unknown", and no kit | Live 12 lists the empty **Drum Rack** first among the drum items, so the "kit" loaded was the same empty rack; nothing changed, so completion was never observed. The docstring's example path does not exist in Live 12 | Skip the rack itself and prefer kit presets (`.adg`): the 505 Core Kit loads |
 
 Each fix comes with an offline regression test that fails on `main` and passes
 here, so the fakes now encode what Live taught us:
