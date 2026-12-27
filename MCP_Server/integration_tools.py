@@ -61,6 +61,8 @@ TOOL_DESCRIPTIONS = {
     "capture_midi": (True, "Live's Capture MIDI: turn MIDI recently played into an armed or monitored track into a clip. No params. The clip goes to whichever view (Session or Arrangement) is visible in the focused Live window; when the transport is stopped Live may also set the tempo from the playing. Returns only capture_requested: read the set to find the new clip. Fails with nothing_to_capture when Live has nothing (can_capture_midi false). Structure safety category."),
     "create_arrangement_clip": (True, 'Create an Arrangement clip: on a MIDI track an empty clip (start_time, length in beats), on an audio track one from file_path (a path Live can read) at start_time. params: track_index, target_id, start_time, length | file_path, optional name. Returns the clip with its Arrangement clip_index and target_id.'),
     "delete_arrangement_clip": (True, 'Delete one identified Arrangement clip. params: track_index, target_id, clip_index (from get_arrangement_clips), clip_id. Verified after a tick. Delete safety category.'),
+    "get_warp_markers": (False, "Read an audio clip's warp markers (beat_time in beats, sample_time in seconds into the file), whether it is warped, and the sample length in seconds. params: track_index, location, clip_index."),
+    "edit_warp_markers": (True, 'Add, move or remove one warp marker on a warped audio clip. params: track_index, target_id, location, clip_index, clip_id, action add (beat_time, optional sample_time in seconds; default keeps the current timing) | move (beat_time, distance in beats) | remove (beat_time; delete safety category). Fails if Live leaves the markers unchanged.'),
 }
 
 

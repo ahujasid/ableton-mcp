@@ -151,6 +151,8 @@ INTEGRATION_COMMANDS = {
     "capture_midi": ("_cmd_capture_midi", True),
     "create_arrangement_clip": ("_cmd_create_arrangement_clip", True),
     "delete_arrangement_clip": ("_cmd_delete_arrangement_clip", True),
+    "get_warp_markers": ("_cmd_get_warp_markers", False),
+    "edit_warp_markers": ("_cmd_edit_warp_markers", True),
 }
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -2842,6 +2844,70 @@ class AbletonMCP(ControlSurface):
                 raise CommandFailure("delete_unverified", "Clip is still in the Arrangement; do not automatically retry")
             return {"deleted": True}
         return DeferredOperation(deleted)
+
+    # ── Warp markers ─────────────────────────────────────────────────────────
+
+    def _audio_clip(self, params, writing=False):
+        clip = self._addressed_clip(params, writing, midi=False)
+        if not getattr(clip, "is_audio_clip", False): raise ValueError("Warp markers exist only on audio clips")
+        return clip
+
+    @staticmethod
+    def _warp_list(clip):
+        return [{"beat_time": float(m.beat_time), "sample_time": float(m.sample_time)} for m in list(clip.warp_markers)[:1000]]
+
+    def _cmd_get_warp_markers(self, params):
+        if set(params) - {"track_index", "track_type", "target_id", "location", "clip_index", "clip_id"}: raise ValueError("Unknown clip field")
+        clip = self._audio_clip(params)
+        out = self._target_record(clip, location=params["location"], clip_index=params["clip_index"], warping=bool(clip.warping))
+        # Warp marker sample_time is seconds; Clip.sample_length is samples.
+        out["sample_length_seconds"] = float(clip.sample_length) / float(clip.sample_rate)
+        out["warp_markers"] = self._warp_list(clip)
+        return out
+
+    def _cmd_edit_warp_markers(self, params):
+        """add / move / remove one warp marker of a warped audio clip, verified after a tick."""
+        if set(params) - {"track_index", "track_type", "target_id", "expected_track_name", "location", "clip_index", "clip_id",
+                          "action", "beat_time", "sample_time", "distance"}: raise ValueError("Unknown warp field")
+        clip = self._audio_clip(params, True)
+        if not bool(clip.warping): raise ValueError("Clip is not warped; set warping=true with set_clip_properties first")
+        action = params.get("action")
+        beat = finite_number(params.get("beat_time"), "beat_time", -1e6, 1e6)
+        before = self._warp_list(clip)
+        at = [m for m in before if abs(m["beat_time"] - beat) < 1e-6]
+        if action == "add":
+            if at: raise ValueError("A warp marker is already at that beat")
+            length = float(clip.sample_length) / float(clip.sample_rate)
+            if "sample_time" in params:
+                seconds = finite_number(params["sample_time"], "sample_time", 0, length)
+            else:
+                # Keep the current timing: interpolate between the surrounding markers.
+                points = sorted((m["beat_time"], m["sample_time"]) for m in before)
+                if len(points) < 2: raise ValueError("Give sample_time: fewer than two markers to interpolate from")
+                left = [p for p in points if p[0] <= beat]
+                right = [p for p in points if p[0] > beat]
+                # Outside the markers, extend the nearest segment.
+                if not left: (b0, s0), (b1, s1) = points[0], points[1]
+                elif not right: (b0, s0), (b1, s1) = points[-2], points[-1]
+                else: (b0, s0), (b1, s1) = left[-1], right[0]
+                seconds = s0 + (s1 - s0) * (beat - b0) / (b1 - b0)
+                if not 0 <= seconds <= length: raise ValueError("That beat lies outside the sample")
+            import Live
+            # Live.Clip.WarpMarker(sample_time, beat_time): positional, both required.
+            clip.add_warp_marker(Live.Clip.WarpMarker(seconds, beat))
+        elif action in ("move", "remove"):
+            if not at: raise ValueError("No warp marker at that beat; read get_warp_markers")
+            if action == "move": clip.move_warp_marker(at[0]["beat_time"], finite_number(params.get("distance"), "distance", -1e5, 1e5))
+            else:
+                self._check_safety("edit_warp_markers", category="delete")
+                clip.remove_warp_marker(at[0]["beat_time"])
+        else:
+            raise ValueError("action must be add, move or remove")
+        def report():
+            after = self._warp_list(clip)
+            if after == before: raise CommandFailure("mutation_failed", "Live left the warp markers unchanged (the position may be invalid)")
+            return self._target_record(clip, location=params["location"], clip_index=params["clip_index"], action=action, warp_markers=after)
+        return DeferredOperation(report)
 
     def _cmd_get_mixer_state(self, params):
         track, kind, index = self._resolve_track(params)
