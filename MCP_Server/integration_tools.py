@@ -43,6 +43,7 @@ TOOL_DESCRIPTIONS = {
     "insert_device": (True, "Insert a native Live device by name, e.g. Utility, EQ Eight, Compressor, Drift (Live 12.3+; not plugins or Max devices). params: track_index, track_type, target_id, optional expected_track_name, device_name, optional index, optional chain_path [rack device index, chain index, ...] to insert inside a rack chain. Returns the new device's path and target_id."),
     "get_device_routing": (False, "Read a device's sidechain input routing (type/channel and available names). params: track_index, track_type, device_path. has_routing=false for devices whose sidechain the API does not expose (in Live 12 only Compressor exposes it; Gate, Glue Compressor and Auto Filter do not)."),
     "set_device_routing": (True, "Set a device's sidechain input by exact available names. params: track_index, track_type, target_id, device_path, device_id, input_type and/or input_channel. Change the type first, read its channels, then set a channel."),
+    "set_plugin_preset": (True, "Select a VST/AU plugin's preset by index or exact name (get_device_chain lists a plugin's presets and selected_preset_index). params: track_index, track_type, target_id, device_path, device_id, preset."),
 }
 
 

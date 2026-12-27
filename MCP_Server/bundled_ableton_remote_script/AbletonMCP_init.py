@@ -131,6 +131,7 @@ INTEGRATION_COMMANDS = {
     "insert_device": ("_cmd_insert_device", True),
     "get_device_routing": ("_cmd_get_device_routing", False),
     "set_device_routing": ("_cmd_set_device_routing", True),
+    "set_plugin_preset": ("_cmd_set_plugin_preset", True),
 }
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -1556,6 +1557,14 @@ class AbletonMCP(ControlSurface):
         result["parameters"] = [dict(self._parameter_report(p), parameter_index=i, name=str(p.name),
             parameter_id=self._identity_for(p), is_enabled=bool(getattr(p, "is_enabled", True))) for i, p in enumerate(parameters[:128])]
         result["parameters_truncated"] = len(parameters) > 128
+        if hasattr(device, "selected_preset_index"):
+            try:
+                presets = list(device.presets)
+                listed = [str(p)[:256] for p in presets[:128]]
+                selected = int(device.selected_preset_index)
+                result.update(presets=listed, presets_truncated=len(presets) > 128, selected_preset_index=selected)
+            except (AttributeError, RuntimeError, TypeError, ValueError) as error:
+                result.setdefault("unavailable", {})["presets"] = str(error)
         result["can_have_chains"] = bool(getattr(device, "can_have_chains", False))
         if result["can_have_chains"]:
             chains = device.chains
@@ -2296,6 +2305,24 @@ class AbletonMCP(ControlSurface):
         if not changes: raise ValueError("No routing change requested")
         restore = [(device, "input_routing_type", old_type), (device, "input_routing_channel", old_channel)]
         return self._transaction(changes, lambda: self._device_routing_record(device, path), restore_changes=restore)
+
+    def _cmd_set_plugin_preset(self, params):
+        """Select one of the presets a VST/AU plugin exposes, by index or exact name."""
+        if set(params) - DEVICE_SELECTOR_FIELDS - {"preset"}: raise ValueError("Unknown device field")
+        track, device, path = self._resolve_device(params, True)
+        if not hasattr(device, "selected_preset_index"): raise ValueError("Device is not a plugin")
+        presets = [str(p) for p in list(device.presets)[:4096]]
+        wanted = params.get("preset")
+        if isinstance(wanted, bool) or not isinstance(wanted, (int, str)): raise ValueError("preset must be an index or an exact name")
+        if isinstance(wanted, int):
+            index = strict_index(wanted, "preset", len(presets))
+        else:
+            # A name copied from get_device_chain's listing may be cut to 256 characters.
+            matches = [i for i, name in enumerate(presets) if name == wanted or len(wanted) == 256 and name[:256] == wanted]
+            if len(matches) != 1: raise ValueError("Preset name is missing or ambiguous; use get_device_chain's list")
+            index = matches[0]
+        return self._transaction([(device, "selected_preset_index", index)], lambda: self._target_record(device, device_path=path,
+            selected_preset_index=int(device.selected_preset_index), preset=presets[int(device.selected_preset_index)]))
 
     def _cmd_get_mixer_state(self, params):
         track, kind, index = self._resolve_track(params)
