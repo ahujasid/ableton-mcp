@@ -146,6 +146,7 @@ INTEGRATION_COMMANDS = {
     "get_clip_info": ("_cmd_get_clip_info", False),
     "set_clip_properties": ("_cmd_set_clip_properties", True),
     "edit_clip": ("_cmd_edit_clip", True),
+    "remove_notes": ("_cmd_remove_notes", True),
 }
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -2692,6 +2693,30 @@ class AbletonMCP(ControlSurface):
                 raise CommandFailure("mutation_failed", "Clip did not grow")
             return out
         return DeferredOperation(report)
+
+    # ── Note edits ───────────────────────────────────────────────────────────
+
+    def _note_ids(self, params, clip):
+        ids = params.get("note_ids")
+        if not isinstance(ids, list) or not 1 <= len(ids) <= 10000 or any(isinstance(i, bool) or not isinstance(i, int) for i in ids):
+            raise ValueError("note_ids must list 1..10000 integer note IDs from get_notes")
+        if len(set(ids)) != len(ids): raise ValueError("Duplicate note_id")
+        present = set(int(n.note_id) for n in self._bounded_native_notes(clip))
+        missing = sorted(set(ids) - present)
+        if missing: raise CommandFailure("stale_target", "Note IDs not in this clip; read get_notes again", {"missing": missing[:50]})
+        return ids
+
+    def _cmd_remove_notes(self, params):
+        if set(params) - {"track_index", "track_type", "target_id", "expected_track_name", "location", "clip_index", "clip_id", "note_ids"}:
+            raise ValueError("Unknown note field")
+        clip = self._addressed_clip(params, True)
+        ids = self._note_ids(params, clip)
+        clip.remove_notes_by_id(ids)
+        def removed():
+            left = sorted(set(ids) & set(int(n.note_id) for n in self._bounded_native_notes(clip)))
+            if left: raise CommandFailure("delete_unverified", "Notes still present; do not automatically retry", {"note_ids": left[:50]})
+            return self._target_record(clip, location=params["location"], clip_index=params["clip_index"], removed=len(ids))
+        return DeferredOperation(removed)
 
     def _cmd_get_mixer_state(self, params):
         track, kind, index = self._resolve_track(params)
