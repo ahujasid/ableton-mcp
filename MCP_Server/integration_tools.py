@@ -21,7 +21,7 @@ TOOL_DESCRIPTIONS = {
     "get_rack": (False, "Read a rack and bounded nested chains/parameters. params: track_index,track_type,device_path."),
     "set_rack_chain": (True, "Guarded rack chain controls. params: track_index,track_type,target_id,device_path,device_id,chain_index,chain_id and mute/solo booleans or volume/panning values."),
     "get_simpler": (False, "Read supported Simpler controls. params: track_index,track_type,device_path. Other device classes are rejected."),
-    "edit_simpler": (True, "Guarded Simpler control edit. params: track_index,track_type,target_id,device_path,device_id and voices (1..32), retrigger (boolean), playback_mode (0..2). Sample replacement/warp editing is deferred."),
+    "edit_simpler": (True, "Guarded Simpler control edit. params: track_index,track_type,target_id,device_path,device_id and voices (1..32), retrigger (boolean), playback_mode (0..2). Edit the sample and warping with simpler_sample."),
     "get_structure": (False, "Read bounded tracks/scenes with stable target IDs. params: limit (1..128). Read slot/clip identities using get_target_identity."),
     "edit_structure": (True, "Guarded structural edit. params.action: create_track/create_return_track/create_scene/duplicate_track/duplicate_scene/duplicate_clip/delete_track/delete_scene/delete_clip/rename_track/rename_scene/rename_clip. Track edits need track_index,target_id; scene edits scene_index,scene_id; clip edits also clip_index,clip_id. duplicate_clip also requires destination_index,destination_slot_id for an empty slot. Creation appends only; create_track accepts kind midi|audio, optional name and MIDI clip_length; create_return_track accepts only an optional name (Live puts the return letter in front: Verb reads back as C-Verb). Deletion is disabled by default. No arbitrary LOM properties."),
     "get_track_routing": (False, "Read current/available audio or MIDI routing names. params: track_index, track_type. Unsupported routes are reported explicitly."),
@@ -82,6 +82,7 @@ TOOL_DESCRIPTIONS = {
     "get_grooves": (False, "The groove pool: each groove with its identity, base grid and amounts (velocity_amount -100..100, the others 0..100), plus the set's global groove amount. No params."),
     "set_groove": (True, 'Change one pool groove: name, base (1/4 | 1/8 | 1/8T | 1/16 | 1/16T | 1/32), quantization_amount, random_amount, timing_amount (0..100), velocity_amount (-100..100; negative reverses the velocity effect). params: groove_index, groove_id.'),
     "set_clip_groove": (True, "Assign a pool groove to a clip. params: track_index, target_id, location, clip_index, clip_id, groove_index, groove_id. Live's API can't remove a clip's groove (set it to None in the Clip View), so a failed call on a clip that had none can leave the groove assigned (rollback_complete: false)."),
+    "simpler_sample": (True, "Edit Simpler's sample. params: track_index, target_id, device_path, device_id, action: replace_sample (file_path Live can read) | crop | reverse | warp_as (beats) | warp_double | warp_half | slicing_style (Transient | Beat | Region | Manual) | insert_slice / remove_slice (time in samples) | clear_slices | reset_slices. remove_slice and clear_slices are in the delete safety category (refused by default). get_simpler shows the file, markers, warping, slicing style and slices."),
 }
 
 

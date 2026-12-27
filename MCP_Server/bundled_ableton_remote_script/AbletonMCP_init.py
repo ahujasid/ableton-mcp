@@ -183,6 +183,10 @@ GROOVE_AMOUNTS = ("quantization_amount", "random_amount", "timing_amount", "velo
 # Song.clip_trigger_quantization and Song.midi_recording_quantization labels
 CLIP_QUANTIZATION = ("None", "8 Bars", "4 Bars", "2 Bars", "1 Bar", "1/2", "1/2T", "1/4", "1/4T", "1/8", "1/8T", "1/16", "1/16T", "1/32")
 RECORD_QUANTIZATION = ("None", "1/4", "1/8", "1/8T", "1/8+1/8T", "1/16", "1/16T", "1/16+1/16T", "1/32")
+# SimplerDevice.Sample.slicing_style
+SLICING_STYLES = ("Transient", "Beat", "Region", "Manual")
+SIMPLER_SAMPLE_ACTIONS = ("replace_sample", "crop", "reverse", "warp_as", "warp_double", "warp_half", "slicing_style",
+                          "insert_slice", "remove_slice", "clear_slices", "reset_slices")
 ROUTING_FIELDS = (("input_type", "input_routing_type"), ("input_channel", "input_routing_channel"),
                   ("output_type", "output_routing_type"), ("output_channel", "output_routing_channel"))
 
@@ -264,6 +268,7 @@ INTEGRATION_COMMANDS = {
     "get_grooves": ("_cmd_get_grooves", False),
     "set_groove": ("_cmd_set_groove", True),
     "set_clip_groove": ("_cmd_set_clip_groove", True),
+    "simpler_sample": ("_cmd_simpler_sample", True),
 }
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -1856,14 +1861,14 @@ class AbletonMCP(ControlSurface):
             try: out[key] = getattr(dev, key)
             except (AttributeError, RuntimeError): out[key] = None
         sample = getattr(dev, "sample", None)
-        out["sample"] = None if sample is None else {"length": int(sample.length), "sample_rate": int(sample.sample_rate)}
+        out["sample"] = None if sample is None else self._simpler_sample_record(sample)
         return out
 
     def _cmd_edit_simpler(self, params):
         _, dev, path = self._resolve_device(params, True)
         if getattr(dev, "class_name", "") != "OriginalSimpler": raise ValueError("Selected device is not Simpler")
         selector_keys = {"track_index", "track_type", "target_id", "device_path", "device_index", "device_id", "expected_class"}
-        if set(params) - selector_keys - {"voices", "retrigger", "playback_mode"}: raise ValueError("Unsupported Simpler edit; sample/warp editing is deferred")
+        if set(params) - selector_keys - {"voices", "retrigger", "playback_mode"}: raise ValueError("Unsupported Simpler edit; edit the sample and warping with simpler_sample")
         changes = []
         for key, low, high in (("voices", 1, 32), ("playback_mode", 0, 2)):
             if key in params:
@@ -3721,6 +3726,71 @@ class AbletonMCP(ControlSurface):
             elif clip.groove is not None:
                 raise CommandFailure("rollback_failed", "Live's API can't remove a groove: the clip keeps it", {"rollback_complete": False})
         return DeferredOperation(report, cleanup)
+
+    # ── Simpler sample editing ───────────────────────────────────────────────
+
+    def _simpler_sample_record(self, sample):
+        out = {"length": int(sample.length), "sample_rate": int(sample.sample_rate)}
+        for key, read in (("file_path", lambda: str(sample.file_path)), ("start_marker", lambda: int(sample.start_marker)),
+                          ("end_marker", lambda: int(sample.end_marker)), ("warping", lambda: bool(sample.warping)),
+                          ("slicing_style", lambda: SLICING_STYLES[int(sample.slicing_style)]),
+                          ("slices", lambda: [int(s) for s in list(sample.slices)[:512]])):
+            try: out[key] = read()
+            except (AttributeError, RuntimeError, IndexError, TypeError, ValueError) as error:
+                out[key] = None
+                out.setdefault("unavailable", {})[key] = str(error)
+        return out
+
+    def _cmd_simpler_sample(self, params):
+        """Simpler's sample: replace it from a file, crop, reverse, warp as N beats, double/half the warp tempo,
+        slicing style, and slices (positions in samples)."""
+        if set(params) - DEVICE_SELECTOR_FIELDS - {"action", "file_path", "beats", "slicing_style", "time"}: raise ValueError("Unknown Simpler field")
+        _, device, path = self._resolve_device(params, True)
+        if getattr(device, "class_name", "") != "OriginalSimpler": raise ValueError("Selected device is not Simpler")
+        action = params.get("action")
+        if action not in SIMPLER_SAMPLE_ACTIONS: raise ValueError("action must be one of " + ", ".join(SIMPLER_SAMPLE_ACTIONS))
+        # Removing slices is a delete, like clear_drum_pad: refused by the default safety config.
+        if action in ("remove_slice", "clear_slices"): self._check_safety("simpler_sample", category="delete")
+        sample = getattr(device, "sample", None)
+        if action != "replace_sample" and sample is None: raise ValueError("Simpler has no sample loaded")
+        check = None
+        if action == "replace_sample":
+            file_path = params.get("file_path")
+            if not isinstance(file_path, str) or not file_path or len(file_path) > 4096: raise ValueError("file_path must be a path Live can read")
+            old = None if sample is None else str(sample.file_path)
+            device.replace_sample(file_path)
+            same = lambda a, b: os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
+            # Reloading the same file is a valid replace: accept the requested path as well as a changed one.
+            check = lambda now: now is not None and now.get("file_path") is not None and (same(now["file_path"], file_path) or now["file_path"] != old)
+        elif action in ("crop", "reverse"):
+            getattr(device, action)()
+        elif action in ("warp_double", "warp_half", "warp_as"):
+            if not bool(getattr(device, "can_" + action, True)): raise ValueError("Live can't %s this sample now" % action.replace("_", " "))
+            if action == "warp_as":
+                beats = strict_index(params.get("beats"), "beats")
+                if not 1 <= beats <= 1024: raise ValueError("beats must be 1..1024")
+                device.warp_as(beats)
+            else:
+                getattr(device, action)()
+        elif action == "slicing_style":
+            if params.get("slicing_style") not in SLICING_STYLES: raise ValueError("slicing_style must be one of " + ", ".join(SLICING_STYLES))
+            return self._transaction([(sample, "slicing_style", SLICING_STYLES.index(params["slicing_style"]))],
+                                     lambda: dict(self._target_record(device, device_path=path), sample=self._simpler_sample_record(sample)))
+        elif action in ("insert_slice", "remove_slice"):
+            time = strict_index(params.get("time"), "time")
+            if time > int(sample.length): raise ValueError("time must be 0..%d samples" % int(sample.length))
+            present = time in [int(s) for s in sample.slices]
+            if action == "remove_slice" and not present: raise ValueError("No slice at that time; read get_simpler")
+            if action == "insert_slice" and present: raise ValueError("A slice is already at that time")
+            getattr(sample, action)(time)
+            check = lambda now: (time in now["slices"]) == (action == "insert_slice")
+        else:
+            getattr(sample, action)()
+        def report():
+            now = None if device.sample is None else self._simpler_sample_record(device.sample)
+            if check is not None and not check(now): raise CommandFailure("mutation_failed", "Live did not apply " + action)
+            return dict(self._target_record(device, device_path=path), action=action, sample=now)
+        return DeferredOperation(report)
 
     def _cmd_get_mixer_state(self, params):
         track, kind, index = self._resolve_track(params)
