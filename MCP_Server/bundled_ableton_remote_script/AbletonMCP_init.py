@@ -180,6 +180,9 @@ LOOPER_EDITS = ("undo", "double_speed", "half_speed", "double_length", "half_len
 # Groove.base
 GROOVE_BASES = ("1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32")
 GROOVE_AMOUNTS = ("quantization_amount", "random_amount", "timing_amount", "velocity_amount")
+# Song.clip_trigger_quantization and Song.midi_recording_quantization labels
+CLIP_QUANTIZATION = ("None", "8 Bars", "4 Bars", "2 Bars", "1 Bar", "1/2", "1/2T", "1/4", "1/4T", "1/8", "1/8T", "1/16", "1/16T", "1/32")
+RECORD_QUANTIZATION = ("None", "1/4", "1/8", "1/8T", "1/8+1/8T", "1/16", "1/16T", "1/16+1/16T", "1/32")
 ROUTING_FIELDS = (("input_type", "input_routing_type"), ("input_channel", "input_routing_channel"),
                   ("output_type", "output_routing_type"), ("output_channel", "output_routing_channel"))
 
@@ -1395,8 +1398,9 @@ class AbletonMCP(ControlSurface):
     def _cmd_get_transport(self, params):
         song = self._song
         result = {"supported_settings": []}
-        keys = ("tempo", "signature_numerator", "signature_denominator", "metronome", "overdub", "arrangement_overdub", "groove_amount", "swing_amount", "root_note", "scale_mode")
-        for key in keys + ("is_playing", "current_song_time", "loop", "loop_start", "loop_length"):
+        keys = ("tempo", "signature_numerator", "signature_denominator", "metronome", "overdub", "arrangement_overdub", "groove_amount", "swing_amount", "root_note", "scale_mode",
+                "loop", "loop_start", "loop_length", "punch_in", "punch_out", "scale_name")
+        for key in keys + ("is_playing", "current_song_time"):
             try:
                 value = getattr(song, key)
                 if isinstance(value, (int, float)) and not isinstance(value, bool): finite_number(value, key)
@@ -1405,18 +1409,38 @@ class AbletonMCP(ControlSurface):
             except (AttributeError, RuntimeError, ValueError) as error:
                 result[key] = None
                 result.setdefault("unavailable", {})[key] = str(error)
+        for key, labels in (("clip_trigger_quantization", CLIP_QUANTIZATION), ("midi_recording_quantization", RECORD_QUANTIZATION)):
+            try:
+                result[key] = labels[int(getattr(song, key))]
+                result["supported_settings"].append(key)
+            except (AttributeError, RuntimeError, IndexError, TypeError, ValueError) as error:
+                result[key] = None
+                result.setdefault("unavailable", {})[key] = str(error)
         return result
 
     def _cmd_set_song_settings(self, params):
-        bools = {"metronome", "overdub", "arrangement_overdub", "scale_mode"}
-        numbers = {"tempo": (20,999), "groove_amount": (0,1.31), "swing_amount": (0,1)}
+        bools = {"metronome", "overdub", "arrangement_overdub", "scale_mode", "loop", "punch_in", "punch_out"}
+        numbers = {"tempo": (20,999), "groove_amount": (0,1.31), "swing_amount": (0,1), "loop_start": (0, 1e6), "loop_length": (0.001, 1e6)}
         integers = {"signature_numerator", "signature_denominator", "root_note"}
-        if not params or set(params) - bools - set(numbers) - integers:
-            raise ValueError("Unknown or empty song settings; loop/warp and recording writes are not supported here")
+        labelled = {"clip_trigger_quantization": CLIP_QUANTIZATION, "midi_recording_quantization": RECORD_QUANTIZATION}
+        if not params or set(params) - bools - set(numbers) - integers - set(labelled) - {"scale_name"}:
+            raise ValueError("Unknown or empty song settings; recording itself (record_mode, session_record) is not settable")
         changes = []
-        for key, value in params.items():
+        # The loop must fit at every step: when the start moves later, shorten first; else move the start first.
+        new_start = finite_number(params["loop_start"], "loop_start", *numbers["loop_start"]) if "loop_start" in params else 0
+        order = sorted(params, key=lambda k: (k == "loop_start") == (new_start > getattr(self._song, "loop_start", 0)))
+        for key in order:
+            value = params[key]
             try: getattr(self._song, key)
             except (AttributeError, RuntimeError): raise ValueError(key + " is unsupported on this host")
+            if key in labelled:
+                if value not in labelled[key]: raise ValueError(key + " must be one of " + ", ".join(labelled[key]))
+                changes.append((self._song, key, labelled[key].index(value)))
+                continue
+            if key == "scale_name":
+                if not isinstance(value, str) or not value or len(value) > 64: raise ValueError("scale_name must be a scale name such as Major or Dorian")
+                changes.append((self._song, key, value))
+                continue
             if key in bools:
                 if type(value) is not bool: raise ValueError(key + " must be boolean")
             elif key in numbers:
