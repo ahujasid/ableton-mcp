@@ -1603,14 +1603,23 @@ class AbletonMCP(ControlSurface):
         track, kind, index = self._resolve_track(params, writing)
         if kind != "track": raise ValueError("Clips require a regular track")
         location = params.get("location")
-        if location not in ("session", "arrangement"):
-            raise ValueError("An explicit location (session or arrangement) is required")
+        if location not in ("session", "arrangement", "take_lane"):
+            raise ValueError("An explicit location (session, arrangement or take_lane) is required")
+        if (location == "take_lane") != ("take_lane_index" in params):
+            raise ValueError("take_lane_index goes with location take_lane")
+        if "take_lane_id" in params and "take_lane_index" not in params: raise ValueError("take_lane_id goes with take_lane_index")
         clip_index = strict_index(params.get("clip_index"), "clip_index")
         if location == "session":
             slots = track.clip_slots
             slot = slots[strict_index(clip_index, "clip_index", len(slots))]
             if not slot.has_clip: raise ValueError("Session slot is empty")
             clip = slot.clip
+        elif location == "take_lane":
+            lanes = self._track_take_lanes(track)
+            lane = lanes[strict_index(params["take_lane_index"], "take_lane_index", len(lanes))]
+            self._check_identity(lane, params.get("take_lane_id"), writing)
+            clips = list(lane.arrangement_clips)
+            clip = clips[strict_index(clip_index, "clip_index", len(clips))]
         else:
             try: clips = track.arrangement_clips
             except (AttributeError, RuntimeError): raise ValueError("Arrangement addressing is unsupported on this host")
@@ -1620,6 +1629,10 @@ class AbletonMCP(ControlSurface):
             if not getattr(clip, "is_midi_clip", False): raise ValueError("Clip is not MIDI")
             self._checked_midi_clip_type_for_write(clip)
         return clip
+
+    def _track_take_lanes(self, track):
+        try: return list(track.take_lanes)
+        except AttributeError: raise ValueError("This Live has no take lanes (Live 12.2+)")
 
     def _bounded_native_notes(self, clip):
         method = getattr(clip, "get_all_notes_extended", None)
@@ -2797,13 +2810,13 @@ class AbletonMCP(ControlSurface):
         return out
 
     def _cmd_get_clip_info(self, params):
-        if set(params) - {"track_index", "track_type", "target_id", "expected_track_name", "location", "clip_index", "clip_id"}: raise ValueError("Unknown clip field")
+        if set(params) - {"track_index", "track_type", "target_id", "expected_track_name", "location", "clip_index", "clip_id", "take_lane_index", "take_lane_id"}: raise ValueError("Unknown clip field")
         clip = self._addressed_clip(params, midi=False)
         return self._clip_record(clip, location=params["location"], clip_index=params["clip_index"])
 
     def _cmd_set_clip_properties(self, params):
         """Loop, markers, mute, colour and launch mode; on audio clips gain, pitch and warping."""
-        selector = {"track_index", "track_type", "target_id", "expected_track_name", "location", "clip_index", "clip_id"}
+        selector = {"track_index", "track_type", "target_id", "expected_track_name", "location", "clip_index", "clip_id", "take_lane_index", "take_lane_id"}
         floats = {"loop_start", "loop_end", "start_marker", "end_marker"}
         audio_only = {"gain", "pitch_coarse", "pitch_fine", "warping", "warp_mode"}
         if set(params) - selector - floats - audio_only - {"looping", "muted", "color_index", "launch_mode"}: raise ValueError("Unknown clip field")
@@ -2971,10 +2984,18 @@ class AbletonMCP(ControlSurface):
 
     def _cmd_create_arrangement_clip(self, params):
         """An empty MIDI clip, or an audio clip from a file, at start_time in the Arrangement."""
-        if set(params) - {"track_index", "track_type", "target_id", "expected_track_name", "start_time", "length", "file_path", "name"}:
+        if set(params) - {"track_index", "track_type", "target_id", "expected_track_name", "start_time", "length", "file_path", "name", "take_lane_index", "take_lane_id"}:
             raise ValueError("Unknown clip field")
+        if "take_lane_id" in params and "take_lane_index" not in params: raise ValueError("take_lane_id goes with take_lane_index")
         track, kind, index = self._resolve_track(params, True)
         if kind != "track": raise ValueError("Arrangement clips go on regular tracks")
+        # A take lane has the same create_*_clip calls as its track; the track decides MIDI or audio.
+        owner, lane_index = track, None
+        if "take_lane_index" in params:
+            lanes = self._track_take_lanes(track)
+            lane_index = strict_index(params["take_lane_index"], "take_lane_index", len(lanes))
+            owner = lanes[lane_index]
+            self._check_identity(owner, params.get("take_lane_id"), True)
         start = finite_number(params.get("start_time", 0), "start_time", 0, 1e6)
         name = params.get("name")
         if name is not None and (not isinstance(name, str) or len(name) > 256): raise ValueError("name must be a string of at most 256 characters")
@@ -2983,21 +3004,26 @@ class AbletonMCP(ControlSurface):
             if "length" in params: raise ValueError("length applies to MIDI clips; an audio clip takes the file's length")
             if not isinstance(path, str) or not path or len(path) > 4096: raise ValueError("file_path must be a non-empty string")
             if not getattr(track, "has_audio_input", False): raise ValueError("Audio clips need an audio track")
-            create = lambda: track.create_audio_clip(path, start)
+            create = lambda: owner.create_audio_clip(path, start)
         else:
             length = finite_number(params.get("length", 4), "length", .001, 1e5)
             if not getattr(track, "has_midi_input", False): raise ValueError("MIDI clips need a MIDI track; give file_path on an audio track")
-            create = lambda: track.create_midi_clip(start, length)
-        owned = self._create_owned(lambda: track.arrangement_clips, create, track.delete_clip)
+            create = lambda: owner.create_midi_clip(start, length)
+        # Live's API can't delete take-lane clips (delete_clip returns and deletes nothing): no rollback there.
+        def cannot_remove(clip): raise RuntimeError("Take-lane clips can't be deleted through Live's API")
+        remove = track.delete_clip if lane_index is None else cannot_remove
+        owned = self._create_owned(lambda: owner.arrangement_clips, create, remove)
         def cleanup(failed):
-            if failed and any(same_live_object(owned, c) for c in track.arrangement_clips): track.delete_clip(owned)
+            if failed and lane_index is None and any(same_live_object(owned, c) for c in track.arrangement_clips): track.delete_clip(owned)
         if name is not None:
             try: owned.name = name
             except Exception:
                 cleanup(True)
                 raise
-        return DeferredOperation(lambda: self._clip_record(owned, location="arrangement", clip_index=self._arrangement_index(track, owned),
-                                                           start_time=float(owned.start_time), name=str(owned.name)), cleanup)
+        def report():
+            where = {"location": "arrangement"} if lane_index is None else {"location": "take_lane", "take_lane_index": lane_index}
+            return self._clip_record(owned, clip_index=self._arrangement_index(owner, owned), start_time=float(owned.start_time), name=str(owned.name), **where)
+        return DeferredOperation(report, cleanup)
 
     def _cmd_delete_arrangement_clip(self, params):
         if set(params) - {"track_index", "track_type", "target_id", "expected_track_name", "clip_index", "clip_id", "location"}:
