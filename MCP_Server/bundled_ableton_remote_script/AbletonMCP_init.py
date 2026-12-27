@@ -135,6 +135,9 @@ INTEGRATION_COMMANDS = {
     "insert_rack_chain": ("_cmd_insert_rack_chain", True),
     "rack_macros": ("_cmd_rack_macros", True),
     "delete_rack_variation": ("_cmd_delete_rack_variation", True),
+    "set_drum_pad": ("_cmd_set_drum_pad", True),
+    "copy_drum_pad": ("_cmd_copy_drum_pad", True),
+    "clear_drum_pad": ("_cmd_clear_drum_pad", True),
 }
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -191,11 +194,29 @@ def same_live_object(left, right):
 
 def identity_key(obj):
     """A hashable key from Live's own object pointer, or None when there is none (offline fakes)."""
+    if isinstance(obj, PadContent):
+        keys = [identity_key(obj.pad)] + [identity_key(chain) for chain in obj.chains]
+        return None if None in keys else (PadContent, tuple(keys))
     try:
         ptr = obj._live_ptr
     except Exception:
         return None
     return (type(obj), ptr) if isinstance(ptr, int) and not isinstance(ptr, bool) else None
+
+
+class PadContent(object):
+    """A DrumPad together with its chains, so a refilled pad compares unequal to what was read before."""
+    def __init__(self, pad):
+        self.pad, self.chains = pad, tuple(pad.chains)
+
+    def __eq__(self, other):
+        return (isinstance(other, PadContent) and same_live_object(self.pad, other.pad) and len(self.chains) == len(other.chains)
+                and all(same_live_object(a, b) for a, b in zip(self.chains, other.chains)))
+
+    def __ne__(self, other):
+        return not self.__eq__(other)
+
+    __hash__ = None
 
 
 def values_equal(left, right):
@@ -1570,6 +1591,8 @@ class AbletonMCP(ControlSurface):
                 result.setdefault("unavailable", {})["presets"] = str(error)
         result["can_have_chains"] = bool(getattr(device, "can_have_chains", False))
         if result["can_have_chains"]:
+            if self._is_drum_rack(device):
+                result["drum_pads"] = [self._pad_record(pad) for pad in list(device.drum_pads)[:128] if len(pad.chains)]
             for key in ("visible_macro_count", "variation_count", "selected_variation_index"):
                 try: result[key] = int(getattr(device, key))
                 except (AttributeError, RuntimeError, TypeError, ValueError): result[key] = None
@@ -2426,6 +2449,74 @@ class AbletonMCP(ControlSurface):
                 raise CommandFailure("delete_unverified", "Variation deletion not observed; do not automatically retry")
             return dict(state, deleted=True)
         return DeferredOperation(report)
+
+    # ── Drum pads ────────────────────────────────────────────────────────────
+
+    def _pad_record(self, pad):
+        # A rack has one fixed DrumPad per note, so the id names the pad together with its chains:
+        # a pad that was cleared or refilled since get_rack gets a new id and the old one is stale.
+        return {"target_id": self._identity_for(PadContent(pad)), "name": str(getattr(pad, "name", "")), "note": int(pad.note),
+                "mute": bool(pad.mute), "solo": bool(pad.solo), "chains": len(pad.chains)}
+
+    def _check_pad(self, pad, token, required=True):
+        self._check_identity(PadContent(pad), token, required)
+
+    def _resolve_pad(self, params, key, writing):
+        track, rack, path = self._resolve_rack(params, writing)
+        if not self._is_drum_rack(rack): raise ValueError("Selected rack is not a Drum Rack")
+        pads = list(rack.drum_pads)
+        if not pads: raise ValueError("A nested Drum Rack has no pads; select the outermost Drum Rack")
+        note = strict_index(params.get(key), key, len(pads))
+        return track, rack, path, pads[note]
+
+    def _cmd_set_drum_pad(self, params):
+        """Name (its first chain's name: a pad has no name setter), mute and solo of a filled pad."""
+        if set(params) - DEVICE_SELECTOR_FIELDS - {"pad", "pad_id", "name", "mute", "solo"}: raise ValueError("Unknown pad field")
+        track, rack, path, pad = self._resolve_pad(params, "pad", True)
+        self._check_pad(pad, params.get("pad_id"))
+        # Live ignores mute and solo on an empty pad, and an empty pad has no chain to name.
+        if not len(pad.chains): raise ValueError("Pad is empty")
+        changes = []
+        if "name" in params:
+            if not isinstance(params["name"], str) or len(params["name"]) > 256: raise ValueError("name must be a string of at most 256 characters")
+            changes.append((pad.chains[0], "name", params["name"]))
+        for key in ("mute", "solo"):
+            if key in params:
+                if type(params[key]) is not bool: raise ValueError(key + " must be boolean")
+                changes.append((pad, key, params[key]))
+        if not changes: raise ValueError("Give name, mute and/or solo")
+        return self._transaction(changes, lambda: dict(self._pad_record(pad), device_path=path))
+
+    def _cmd_copy_drum_pad(self, params):
+        if set(params) - DEVICE_SELECTOR_FIELDS - {"source", "source_id", "destination", "destination_id", "overwrite"}: raise ValueError("Unknown pad field")
+        track, rack, path, source = self._resolve_pad(params, "source", True)
+        _, _, _, dest = self._resolve_pad(params, "destination", True)
+        self._check_pad(source, params.get("source_id"))
+        # An empty destination has nothing to protect; a filled one must be identified.
+        self._check_pad(dest, params.get("destination_id"), bool(len(dest.chains)))
+        if same_live_object(source, dest): raise ValueError("source and destination are the same pad")
+        if not len(source.chains): raise ValueError("Source pad is empty")
+        overwrite = params.get("overwrite", False)
+        if type(overwrite) is not bool: raise ValueError("overwrite must be boolean")
+        if len(dest.chains) and not overwrite: raise ValueError("Destination pad is filled; pass overwrite=true to replace it")
+        # Overwriting a filled pad destroys its chains, as clear_drum_pad does.
+        if len(dest.chains): self._check_safety("copy_drum_pad", category="delete")
+        rack.copy_pad(int(source.note), int(dest.note))
+        def copied():
+            if not len(dest.chains): raise CommandFailure("mutation_failed", "Destination pad is still empty")
+            return dict(self._pad_record(dest), device_path=path)
+        return DeferredOperation(copied)
+
+    def _cmd_clear_drum_pad(self, params):
+        if set(params) - DEVICE_SELECTOR_FIELDS - {"pad", "pad_id"}: raise ValueError("Unknown pad field")
+        track, rack, path, pad = self._resolve_pad(params, "pad", True)
+        self._check_pad(pad, params.get("pad_id"))
+        if not len(pad.chains): raise ValueError("Pad is already empty")
+        pad.delete_all_chains()
+        def cleared():
+            if len(pad.chains): raise CommandFailure("delete_unverified", "Pad still has chains; do not automatically retry")
+            return dict(self._pad_record(pad), device_path=path)
+        return DeferredOperation(cleared)
 
     def _cmd_get_mixer_state(self, params):
         track, kind, index = self._resolve_track(params)

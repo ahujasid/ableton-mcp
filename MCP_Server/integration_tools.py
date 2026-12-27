@@ -47,6 +47,9 @@ TOOL_DESCRIPTIONS = {
     "insert_rack_chain": (True, "Add an empty chain to an Instrument, Audio Effect or MIDI Effect Rack (Live 12.3+; not Drum Racks). params: track_index, track_type, target_id, device_path, device_id, optional index and name. Returns the chain's index and target_id; insert_device with chain_path then fills it."),
     "rack_macros": (True, 'Rack macros and variations. params: track_index, track_type, target_id, device_path, device_id, action: add_macro | remove_macro (1..16 visible) | randomize | store_variation | recall_variation (with variation index) | recall_last_variation. add_macro, remove_macro and store_variation are checked after a tick; recall_variation reports the selected index; randomize and recall_last_variation are not verified. get_rack reports visible_macro_count, variation_count, selected_variation_index.'),
     "delete_rack_variation": (True, 'Delete one stored macro variation by index. params: track_index, track_type, target_id, device_path, device_id, variation. Delete safety category.'),
+    "set_drum_pad": (True, "Name, mute or solo a filled Drum Rack pad. params: track_index, track_type, target_id, device_path, device_id, pad (MIDI note 0..127), pad_id (from get_rack's drum_pads), name / mute / solo. The name is the pad's first chain's name."),
+    "copy_drum_pad": (True, "Copy a pad's chains to another pad. params: track_index, track_type, target_id, device_path, device_id, source, source_id, destination (MIDI note), destination_id when the destination is filled (get_rack lists filled pads), overwrite=true to replace a filled destination (that replacement is in the delete safety category, like clear_drum_pad). A pad_id names the pad and what is on it: after a pad is cleared or refilled, read get_rack again."),
+    "clear_drum_pad": (True, 'Remove everything on one pad. params: track_index, track_type, target_id, device_path, device_id, pad, pad_id. Delete safety category.'),
 }
 
 
