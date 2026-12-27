@@ -85,6 +85,10 @@ SCRIPT_CAPABILITIES = [
     "set_device_parameter",
 ]
 
+PAN_MODES = ("Stereo", "Split")
+CROSSFADE_ASSIGN = ("A", "None", "B")
+DEVICE_SELECTOR_FIELDS = frozenset(("track_index", "track_type", "target_id", "expected_track_name",
+                                    "device_path", "device_index", "device_id", "expected_class"))
 ROUTING_FIELDS = (("input_type", "input_routing_type"), ("input_channel", "input_routing_channel"),
                   ("output_type", "output_routing_type"), ("output_channel", "output_routing_channel"))
 
@@ -112,6 +116,21 @@ INTEGRATION_COMMANDS = {
     "set_track_routing": ("_cmd_set_track_routing", True),
     "get_mixer_state": ("_cmd_get_mixer_state", False),
     "set_track_mixer": ("_cmd_set_track_mixer", True),
+    "get_undo_state": ("_cmd_get_undo_state", False),
+    "undo": ("_cmd_undo", True),
+    "redo": ("_cmd_redo", True),
+    "get_track_meters": ("_cmd_get_track_meters", False),
+    "get_automation_overrides": ("_cmd_get_automation_overrides", False),
+    "re_enable_automation": ("_cmd_re_enable_automation", True),
+    "set_track_monitoring": ("_cmd_set_track_monitoring", True),
+    "set_track_look": ("_cmd_set_track_look", True),
+    "back_to_arrangement": ("_cmd_back_to_arrangement", True),
+    "set_device_active": ("_cmd_set_device_active", True),
+    "delete_device": ("_cmd_delete_device", True),
+    "move_device": ("_cmd_move_device", True),
+    "insert_device": ("_cmd_insert_device", True),
+    "get_device_routing": ("_cmd_get_device_routing", False),
+    "set_device_routing": ("_cmd_set_device_routing", True),
 }
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -164,6 +183,15 @@ def same_live_object(left, right):
         return bool(left == right)
     except Exception:
         return False
+
+
+def identity_key(obj):
+    """A hashable key from Live's own object pointer, or None when there is none (offline fakes)."""
+    try:
+        ptr = obj._live_ptr
+    except Exception:
+        return None
+    return (type(obj), ptr) if isinstance(ptr, int) and not isinstance(ptr, bool) else None
 
 
 def values_equal(left, right):
@@ -221,7 +249,7 @@ def apply_changes(changes):
 SAFETY_CATEGORIES = ("delete", "playback", "mixer", "routing", "structure", "edit", "undo")
 SAFETY_COMMANDS = {
     "delete": set(("delete_track", "delete_clip", "clear_notes_from_clip", "delete_device", "delete_scene", "remove_notes", "delete_arrangement_clip", "clear_drum_pad")),
-    "playback": set(("start_playback", "stop_playback", "fire_clip", "stop_clip", "fire_scene", "stop_all_clips", "jump_to_cue")),
+    "playback": set(("start_playback", "stop_playback", "fire_clip", "stop_clip", "fire_scene", "stop_all_clips", "jump_to_cue", "back_to_arrangement")),
     "mixer": set(("set_track_mixer", "set_rack_chain")),
     "routing": set(("set_track_routing", "set_track_monitoring", "set_device_routing")),
     "structure": set(("create_midi_track", "create_audio_track", "create_clip", "create_audio_clip", "duplicate_track", "create_return_track", "create_scene", "duplicate_scene", "move_device", "load_browser_item", "load_instrument_or_effect", "map_rack_magnitude", "duplicate_session_clip_to_arrangement", "insert_device", "insert_rack_chain", "copy_drum_pad")),
@@ -236,7 +264,7 @@ def validate_safety_config(raw):
     if set(raw) - allowed:
         raise ValueError("Unknown safety configuration fields")
     cfg = {"read_only": False, "allow": dict((c, c != "delete") for c in SAFETY_CATEGORIES),
-           "saved_set_allow": {"delete": False}, "deny_commands": [], "allow_commands": []}
+           "saved_set_allow": {"delete": False, "undo": False}, "deny_commands": [], "allow_commands": []}
     if "read_only" in raw:
         if type(raw["read_only"]) is not bool:
             raise ValueError("read_only must be a JSON boolean")
@@ -771,6 +799,7 @@ class AbletonMCP(ControlSurface):
         with self._command_lock:
             self._command_stopped = True
             self._target_identities = []
+            self._identity_index, self._identity_keys = {}, {}
             for request in self._command_requests:
                 request.cancel("Remote Script disconnected")
             clients = list(self._clients)
@@ -1369,9 +1398,11 @@ class AbletonMCP(ControlSurface):
                 if state["visited"] >= max_nodes: return result("node_limit")
                 if len(state["results"]) >= max_results: return result("result_limit")
                 if not stack: return result()
-                try: item, path, depth = next(stack[-1])
+                # Breadth-first: a device folder's name is found before any
+                # folder's presets, which can hold hundreds of items.
+                try: item, path, depth = next(stack[0])
                 except StopIteration:
-                    stack.pop(); continue
+                    stack.pop(0); continue
                 state["visited"] += 1
                 try:
                     name = str(item.name)
@@ -1567,7 +1598,11 @@ class AbletonMCP(ControlSurface):
             return finite_number(param.min + matches[0], "parameter", param.min, param.max)
         target, unit = self._parse_display(wanted)
         def read(value):
-            number, found_unit = self._parse_display(str(param.str_for_value(value)))
+            text = str(param.str_for_value(value))
+            # Live shows a dB control at its minimum as "-inf dB" (Utility, sends).
+            if unit == "db" and re.fullmatch(r"\s*-inf\s*dB\s*", text, re.I):
+                return float("-inf")
+            number, found_unit = self._parse_display(text)
             if found_unit != unit: raise ValueError("Display units do not match")
             return number
         low, high = float(param.min), float(param.max)
@@ -1580,7 +1615,9 @@ class AbletonMCP(ControlSurface):
             middle = (low + high) / 2
             if (read(middle) < target) == increasing: low = middle
             else: high = middle
-        value = (low + high) / 2
+        # Displays are rounded: the bracket's ends straddle a display step, and
+        # its midpoint may show the wrong side of it. Take the end that matches.
+        value = min((high, low) if increasing else (low, high), key=lambda v: abs(read(v) - target))
         if abs(read(value) - target) > max(1e-6, abs(target) * .001):
             raise ValueError("Display value cannot be resolved without ambiguity")
         return value
@@ -1700,7 +1737,7 @@ class AbletonMCP(ControlSurface):
 
     def _cmd_edit_structure(self, params):
         action = params.get("action")
-        actions = {"create_track", "create_scene", "duplicate_track", "duplicate_scene", "duplicate_clip", "delete_track", "delete_scene", "delete_clip", "rename_track", "rename_scene", "rename_clip"}
+        actions = {"create_track", "create_return_track", "create_scene", "duplicate_track", "duplicate_scene", "duplicate_clip", "delete_track", "delete_scene", "delete_clip", "rename_track", "rename_scene", "rename_clip"}
         if action not in actions:
             raise ValueError("Unsupported structural action")
         if set(params) - {"action", "track_index", "track_type", "target_id", "expected_track_name", "scene_index", "scene_id", "clip_index", "clip_id", "destination_index", "destination_slot_id", "kind", "name", "clip_length"}:
@@ -1736,6 +1773,28 @@ class AbletonMCP(ControlSurface):
                 if index is None: raise CommandFailure("stale_target", "Created track disappeared")
                 return self._target_record(track, track_index=index, track_type="track")
             return DeferredOperation(report, lambda failed: self._owned_track_cleanup(track) if failed else None)
+        if action == "create_return_track":
+            if set(params) - {"action", "name"}:
+                raise ValueError("create_return_track takes only name")
+            def remove_return(owned):
+                matches = [i for i, t in enumerate(self._song.return_tracks) if same_live_object(t, owned)]
+                if len(matches) != 1:
+                    raise CommandFailure("cleanup_failed", "Could not identify the created return track", {"matches": len(matches)})
+                self._song.delete_return_track(matches[0])
+            owned = self._create_owned(lambda: self._song.return_tracks, self._song.create_return_track, remove_return)
+            try:
+                if name is not None: owned.name = name
+            except Exception as error:
+                try:
+                    remove_return(owned)
+                except Exception as cleanup_error:
+                    raise CommandFailure("compound_create_failed", str(error), {"rollback_complete": False, "cleanup_error": str(cleanup_error)})
+                raise CommandFailure("compound_create_failed", str(error), {"rollback_requested": True})
+            def report():
+                index = next((i for i, t in enumerate(self._song.return_tracks) if same_live_object(t, owned)), None)
+                if index is None: raise CommandFailure("stale_target", "Created return track disappeared")
+                return self._target_record(owned, track_type="return", track_index=index)
+            return DeferredOperation(report, lambda failed: remove_return(owned) if failed else None)
         if action in ("create_scene", "duplicate_scene", "delete_scene", "rename_scene"):
             if action != "create_scene": scene, index = self._resolve_scene(params)
             if action == "rename_scene":
@@ -1904,14 +1963,347 @@ class AbletonMCP(ControlSurface):
         out["sends"] = [dict(self._parameter_report(p, "dB"), send_index=i) for i, p in enumerate(getattr(mixer, "sends", ()))] if kind != "master" else []
         if kind != "master":
             out.update({"mute": bool(track.mute), "solo": bool(track.solo), "arm": self._safe_arm(track)})
+        extras = [("pan_mode", lambda: PAN_MODES[int(mixer.panning_mode)]),
+                  ("performance_impact", lambda: finite_number(float(track.performance_impact), "performance_impact"))]
+        if kind == "master":
+            extras += [("crossfader", lambda: self._parameter_report(mixer.crossfader)),
+                       ("cue_volume", lambda: self._parameter_report(mixer.cue_volume, "dB"))]
+        else:
+            extras.append(("crossfade", lambda: CROSSFADE_ASSIGN[int(mixer.crossfade_assign)]))
+        for key, read in extras:
+            try: out[key] = read()
+            except (AttributeError, RuntimeError, IndexError, TypeError, ValueError) as error:
+                out[key] = None
+                out.setdefault("unavailable", {})[key] = str(error)
+        # Split pans are reported in either mode, so a write made in Stereo mode reads back.
+        for key, attr in (("left_pan", "left_split_stereo"), ("right_pan", "right_split_stereo")):
+            parameter = getattr(mixer, attr, None)
+            if parameter is not None: out[key] = self._parameter_report(parameter, "pan")
         return out
+
+    def _cmd_get_undo_state(self, params):
+        return {"can_undo": bool(self._song.can_undo), "can_redo": bool(self._song.can_redo)}
+
+    def _history_step(self, params, kind):
+        # Live keeps one history for everything: this reverts the newest step,
+        # whoever made it. Each mutating command is one step (see _execute_command).
+        if params:
+            raise ValueError(kind + " takes no parameters")
+        if not getattr(self._song, "can_" + kind):
+            raise CommandFailure("nothing_to_" + kind, "Nothing to " + kind)
+        getattr(self._song, kind)()
+        done = "undone" if kind == "undo" else "redone"
+        return DeferredOperation(lambda: dict(self._cmd_get_undo_state({}), **{done: True}), max_ticks=4)
+
+    def _cmd_undo(self, params):
+        return self._history_step(params, "undo")
+
+    def _cmd_redo(self, params):
+        return self._history_step(params, "redo")
+
+    # ── Track and mixer extras ───────────────────────────────────────────────
+
+    def _cmd_get_track_meters(self, params):
+        """Peak meters sampled once per Live tick, without blocking Live's thread."""
+        if set(params) - {"tracks", "duration_ms", "threshold"}: raise ValueError("Unknown meter field")
+        duration = finite_number(params.get("duration_ms", 1000), "duration_ms", 0, 5000)
+        threshold = finite_number(params.get("threshold", .001), "threshold", 0, 1)
+        wanted = params.get("tracks")
+        truncated = False
+        if wanted is None:
+            song = self._song
+            truncated = len(song.tracks) > 128 or len(song.return_tracks) > 12
+            targets = [(t, "track", i) for i, t in enumerate(song.tracks[:128])] + \
+                      [(t, "return", i) for i, t in enumerate(song.return_tracks[:12])] + [(song.master_track, "master", 0)]
+        else:
+            if not isinstance(wanted, list) or not 1 <= len(wanted) <= 64 or not all(isinstance(w, dict) for w in wanted):
+                raise ValueError("tracks must list 1..64 {track_index, track_type} objects")
+            for w in wanted:
+                if set(w) - {"track_index", "track_type", "target_id", "expected_track_name"}:
+                    raise ValueError("Unknown track field in tracks")
+                if w.get("track_type", "track") != "master" and "track_index" not in w:
+                    raise ValueError("Each tracks entry needs track_index (or track_type master)")
+            targets = [self._resolve_track(w) for w in wanted]
+        fields = ("input_meter_left", "input_meter_right", "input_meter_level",
+                  "output_meter_left", "output_meter_right", "output_meter_level")
+        peaks = [dict((f, None) for f in fields) for _ in targets]
+        errors = [{} for _ in targets]
+        state = {"samples": 0, "end": _command_clock() + duration / 1000.0}
+        def step():
+            for n, (track, kind, index) in enumerate(targets):
+                for f in fields:
+                    if f in errors[n]: continue
+                    try: value = finite_number(float(getattr(track, f)), f, 0, 1)
+                    except (AttributeError, RuntimeError, TypeError, ValueError) as error:
+                        errors[n][f] = str(error) or error.__class__.__name__
+                        continue
+                    peaks[n][f] = value if peaks[n][f] is None else max(peaks[n][f], value)
+            state["samples"] += 1
+            if _command_clock() < state["end"]: return _WAIT_FOR_TICK
+            out = []
+            for n, (track, kind, index) in enumerate(targets):
+                entry = self._target_record(track, track_type=kind, track_index=index, peaks=peaks[n])
+                for side in ("input", "output"):
+                    # left/right are momentary. *_meter_level holds its peak for 1 s (and on MIDI
+                    # tracks shows note activity), so it decides only when left/right are missing.
+                    known = [peaks[n][side + "_meter_" + s] for s in ("left", "right") if peaks[n][side + "_meter_" + s] is not None]
+                    if not known and peaks[n][side + "_meter_level"] is not None:
+                        known = [peaks[n][side + "_meter_level"]]
+                    # null = Live gave no meter for this side: unknown, never "silent".
+                    entry[side + "_signal"] = max(known) > threshold if known else None
+                if errors[n]: entry["unavailable"] = errors[n]
+                out.append(entry)
+            return {"duration_ms": duration, "samples": state["samples"], "threshold": threshold,
+                    "tracks": out, "truncated": truncated}
+        return DeferredOperation(step, max_ticks=int(duration / 10) + 20)
+
+    MIXER_AUTOMATABLE = ("volume", "panning", "left_split_stereo", "right_split_stereo", "track_activator",
+                         "song_tempo", "crossfader", "cue_volume")
+
+    def _automatable(self, track, kind, cap=None):
+        """Every automatable parameter of a track: all mixer parameters it has, the sends,
+        and the devices, including devices inside rack chains (device_path as in _resolve_device)."""
+        cap = cap if cap is not None else [4096]
+        mixer = track.mixer_device
+        for name in self.MIXER_AUTOMATABLE:
+            try: p = getattr(mixer, name, None)
+            except RuntimeError: p = None  # a parameter this track type doesn't have
+            if p is not None: yield "mixer", None, p
+        if kind != "master":
+            for p in getattr(mixer, "sends", ()): yield "mixer", None, p
+        def walk(devices, prefix, depth):
+            for di, device in enumerate(devices):
+                if cap[0] <= 0: return
+                cap[0] -= 1
+                path = prefix + [di]
+                for p in device.parameters: yield str(device.name), path, p
+                if depth < 4 and getattr(device, "can_have_chains", False):
+                    for ci, chain in enumerate(getattr(device, "chains", ())):
+                        for item in walk(chain.devices, path + [ci], depth + 1): yield item
+                    for ci, chain in enumerate(getattr(device, "return_chains", ()) if getattr(device, "can_have_drum_pads", False) else ()):
+                        # Drum Rack return chains: no device_path form reaches them, report them by name only.
+                        for rd in chain.devices:
+                            for p in rd.parameters: yield str(device.name) + " / " + str(chain.name) + " / " + str(rd.name), None, p
+        for item in walk(list(track.devices), [], 0): yield item
+
+    def _all_track_targets(self):
+        song = self._song
+        return [(t, "track", i) for i, t in enumerate(song.tracks)] + \
+               [(t, "return", i) for i, t in enumerate(song.return_tracks)] + [(song.master_track, "master", 0)]
+
+    def _cmd_get_automation_overrides(self, params):
+        if set(params) - {"include_playing"}: raise ValueError("Unknown automation field")
+        playing = params.get("include_playing", False)
+        if type(playing) is not bool: raise ValueError("include_playing must be boolean")
+        found, truncated, cap = [], False, [4096]
+        for track, kind, index in self._all_track_targets():
+            for where, path, p in self._automatable(track, kind, cap):
+                try: state = int(p.automation_state)
+                except (AttributeError, RuntimeError, TypeError, ValueError): continue
+                if state == 2 or playing and state == 1:
+                    if len(found) >= 4096: truncated = True; break
+                    found.append({"track_type": kind, "track_index": index, "track": str(track.name), "device": where,
+                                  "device_index": path[0] if path else None, "device_path": path,
+                                  "parameter": str(p.name), "state": ("none", "playing", "overridden")[state]})
+            if truncated: break
+        return {"re_enable_automation_enabled": bool(self._song.re_enable_automation_enabled),
+                "overridden_count": sum(1 for f in found if f["state"] == "overridden"), "parameters": found,
+                "truncated": truncated or cap[0] <= 0}
+
+    def _cmd_re_enable_automation(self, params):
+        """Song-wide (Live's Re-Enable Automation button), or one identified track."""
+        if set(params) - {"track_index", "track_type", "target_id", "expected_track_name"}: raise ValueError("Unknown automation field")
+        if not params:
+            self._song.re_enable_automation()
+            # Live's button gives no per-parameter result; report the button state, which is
+            # off again once nothing is overridden.
+            return DeferredOperation(lambda: {"scope": "song", "verified": False,
+                                              "re_enable_automation_enabled": bool(self._song.re_enable_automation_enabled)})
+        track, kind, index = self._resolve_track(params, True)
+        def state_of(p):
+            try: return int(p.automation_state)
+            except (AttributeError, RuntimeError, TypeError, ValueError): return None
+        overridden = [(where, p) for where, _, p in self._automatable(track, kind) if state_of(p) == 2]
+        for where, p in overridden: p.re_enable_automation()
+        def report():
+            left = [str(p.name) for where, p in overridden if state_of(p) == 2]
+            if left: raise CommandFailure("mutation_failed", "Automation still overridden", {"parameters": left})
+            return self._target_record(track, track_type=kind, track_index=index, re_enabled=[where + " / " + str(p.name) for where, p in overridden])
+        return DeferredOperation(report)
+
+    def _cmd_set_track_monitoring(self, params):
+        if set(params) - {"track_index", "track_type", "target_id", "expected_track_name", "state"}: raise ValueError("Unknown monitoring field")
+        track, kind, index = self._resolve_track(params, True)
+        states = ("in", "auto", "off")
+        if params.get("state") not in states: raise ValueError("state must be in, auto or off")
+        if kind != "track" or not getattr(track, "can_be_armed", False): raise ValueError("This track has no monitoring setting")
+        return self._transaction([(track, "current_monitoring_state", states.index(params["state"]))],
+            lambda: self._target_record(track, track_type=kind, track_index=index, monitoring=states[int(track.current_monitoring_state)]))
+
+    def _cmd_set_track_look(self, params):
+        if set(params) - {"track_index", "track_type", "target_id", "expected_track_name", "color_index", "folded"}: raise ValueError("Unknown track look field")
+        track, kind, index = self._resolve_track(params, True)
+        changes = []
+        if "color_index" in params:
+            color = strict_index(params["color_index"], "color_index")
+            if color > 69: raise ValueError("color_index must be 0..69")
+            changes.append((track, "color_index", color))
+        if "folded" in params:
+            if type(params["folded"]) is not bool: raise ValueError("folded must be boolean")
+            if not getattr(track, "is_foldable", False): raise ValueError("Only group tracks can be folded")
+            changes.append((track, "fold_state", int(params["folded"])))
+        if not changes: raise ValueError("Give color_index and/or folded")
+        def report():
+            out = self._target_record(track, track_type=kind, track_index=index, color_index=int(track.color_index))
+            if getattr(track, "is_foldable", False): out["folded"] = bool(track.fold_state)
+            return out
+        return self._transaction(changes, report)
+
+    def _cmd_back_to_arrangement(self, params):
+        if params: raise ValueError("back_to_arrangement takes no parameters")
+        if not self._song.back_to_arranger:
+            return {"back_to_arranger": False, "changed": False}
+        return self._transaction([(self._song, "back_to_arranger", False)], lambda: {"back_to_arranger": bool(self._song.back_to_arranger), "changed": True})
+
+    # ── Devices ──────────────────────────────────────────────────────────────
+
+    def _cmd_set_device_active(self, params):
+        """A device's Device On switch."""
+        if set(params) - DEVICE_SELECTOR_FIELDS - {"active"}: raise ValueError("Unknown device field")
+        if type(params.get("active")) is not bool: raise ValueError("active must be boolean")
+        track, device, path = self._resolve_device(params, True)
+        switch = next((p for p in device.parameters if str(getattr(p, "original_name", p.name)) == "Device On"), None)
+        if switch is None: raise ValueError("Device has no Device On switch")
+        if not getattr(switch, "is_enabled", True): raise ValueError("Device On is disabled (mapped to a macro)")
+        value = float(switch.max if params["active"] else switch.min)
+        return self._transaction([(switch, "value", value)], lambda: self._target_record(device, device_path=path,
+            device_on=switch.value > (switch.min + switch.max) / 2.0, is_active=bool(device.is_active)))
+
+    def _device_parent(self, track, path):
+        """The track or rack chain holding the device at path, and its index there."""
+        parent = track
+        for offset in range(1, len(path), 2):
+            parent = parent.devices[path[offset - 1]].chains[path[offset]]
+        return parent, path[-1]
+
+    def _cmd_delete_device(self, params):
+        if set(params) - DEVICE_SELECTOR_FIELDS: raise ValueError("Unknown device field")
+        track, device, path = self._resolve_device(params, True)
+        parent, index = self._device_parent(track, path)
+        parent.delete_device(index)
+        def deleted():
+            if any(same_live_object(device, d) for d in parent.devices):
+                raise CommandFailure("delete_unverified", "Device deletion not observed; do not automatically retry")
+            return {"deleted": True, "device_path": path}
+        return DeferredOperation(deleted)
+
+    def _cmd_move_device(self, params):
+        """Move a device to a position on the same or another track, through Song.move_device."""
+        dest_fields = {"destination_track_index", "destination_track_type", "destination_target_id", "destination_index"}
+        if set(params) - DEVICE_SELECTOR_FIELDS - dest_fields: raise ValueError("Unknown device field")
+        track, device, path = self._resolve_device(params, True)
+        source_kind = params.get("track_type", "track")
+        dest_kind = params.get("destination_track_type", source_kind)
+        if "destination_track_index" in params: dest_index = params["destination_track_index"]
+        elif dest_kind == "master": dest_index = 0
+        elif dest_kind == source_kind: dest_index = params.get("track_index", 0)
+        else: raise ValueError("destination_track_index is required when moving to another track type")
+        same_track = dest_kind == source_kind and dest_index == params.get("track_index", 0)
+        try:
+            dest, dkind, dindex = self._resolve_track({"track_index": dest_index, "track_type": dest_kind,
+                "target_id": params.get("destination_target_id", params.get("target_id") if same_track else None)}, True)
+        except IndexError: raise IndexError("destination_track_index out of range")
+        count = len(dest.devices)
+        position = strict_index(params.get("destination_index", count), "destination_index", count + 1)
+        same_container = len(path) == 1 and same_live_object(dest, track)
+        self._song.move_device(device, dest, position)
+        def moved():
+            index = next((i for i, d in enumerate(dest.devices) if same_live_object(d, device)), None)
+            if index is None: raise CommandFailure("move_unverified", "Device not found at the destination; inspect before retrying")
+            if same_container and index == path[0] and position not in (path[0], path[0] + 1):
+                raise CommandFailure("move_unverified", "Device is still at its old position; Live may have refused the move")
+            return self._target_record(device, track_index=dindex, track_type=dkind, device_path=[index])
+        return DeferredOperation(moved)
+
+    def _cmd_insert_device(self, params):
+        """Insert a native Live device by its browser name (Live 12.3+), on a track or in a rack chain."""
+        if set(params) - {"track_index", "track_type", "target_id", "expected_track_name", "device_name", "index", "chain_path"}:
+            raise ValueError("Unknown insert field")
+        track, kind, tindex = self._resolve_track(params, True)
+        name = params.get("device_name")
+        if not isinstance(name, str) or not name.strip() or len(name) > 128: raise ValueError("device_name must name a Live device")
+        chain_path = params.get("chain_path", [])
+        if not isinstance(chain_path, list) or len(chain_path) % 2 or len(chain_path) > 8: raise ValueError("chain_path must be [device, chain, ...] pairs")
+        container = track
+        for offset in range(0, len(chain_path), 2):
+            rack = container.devices[strict_index(chain_path[offset], "device_index", len(container.devices))]
+            if not getattr(rack, "can_have_chains", False): raise ValueError("Device has no chains")
+            container = rack.chains[strict_index(chain_path[offset + 1], "chain_index", len(rack.chains))]
+        insert = getattr(container, "insert_device", None)
+        if not callable(insert): raise ValueError("insert_device needs Live 12.3 or later")
+        index = params.get("index")
+        if index is not None: index = strict_index(index, "index", len(container.devices) + 1)
+        def remove(owned):
+            matches = [i for i, d in enumerate(container.devices) if same_live_object(d, owned)]
+            if len(matches) == 1: container.delete_device(matches[0])
+        owned = self._create_owned(lambda: container.devices, lambda: insert(name) if index is None else insert(name, index), remove)
+        def report():
+            at = next((i for i, d in enumerate(container.devices) if same_live_object(d, owned)), None)
+            if at is None: raise CommandFailure("stale_target", "Inserted device disappeared")
+            return self._target_record(owned, track_index=tindex, track_type=kind, device_path=chain_path + [at], class_name=str(owned.class_name))
+        return DeferredOperation(report, lambda failed: remove(owned) if failed else None)
+
+    def _device_routing_record(self, device, path):
+        result = self._target_record(device, device_path=path)
+        result["has_routing"] = hasattr(device, "input_routing_type")
+        if not result["has_routing"]: return result
+        for key, attr in ROUTING_FIELDS[:2]:
+            try:
+                options = list(getattr(device, "available_" + attr + "s"))
+                if len(options) > 256: raise ValueError("Too many routing choices")
+                result[key] = str(getattr(device, attr).display_name)
+                result["available_" + key] = [str(option.display_name) for option in options]
+            except (AttributeError, RuntimeError, ValueError) as error:
+                result[key] = None
+                result.setdefault("unavailable", {})[key] = str(error)
+        return result
+
+    def _cmd_get_device_routing(self, params):
+        if set(params) - DEVICE_SELECTOR_FIELDS: raise ValueError("Unknown device field")
+        track, device, path = self._resolve_device(params)
+        return self._device_routing_record(device, path)
+
+    def _device_routing_options(self, available):
+        options = list(available)
+        if len(options) > 256: raise ValueError("Too many routing choices to select safely")
+        return options
+
+    def _cmd_set_device_routing(self, params):
+        """A device's sidechain input, by exact display name. Only devices whose sidechain Live
+        exposes to the API (Compressor) have one; others report has_routing=false."""
+        if set(params) - DEVICE_SELECTOR_FIELDS - {"input_type", "input_channel"}: raise ValueError("Unknown routing field")
+        track, device, path = self._resolve_device(params, True)
+        if not hasattr(device, "input_routing_type"): raise ValueError("Device has no sidechain input")
+        old_type, old_channel = device.input_routing_type, device.input_routing_channel
+        changes, new_type = [], old_type
+        if "input_type" in params:
+            new_type = self._routing_choice(params["input_type"], self._device_routing_options(device.available_input_routing_types))
+            changes.append((device, "input_routing_type", new_type))
+        if "input_channel" in params:
+            if not same_live_object(new_type, old_type):
+                raise ValueError("Change routing type first, then read its channels before selecting a channel")
+            changes.append((device, "input_routing_channel", self._routing_choice(params["input_channel"], self._device_routing_options(device.available_input_routing_channels))))
+        if not changes: raise ValueError("No routing change requested")
+        restore = [(device, "input_routing_type", old_type), (device, "input_routing_channel", old_channel)]
+        return self._transaction(changes, lambda: self._device_routing_record(device, path), restore_changes=restore)
 
     def _cmd_get_mixer_state(self, params):
         track, kind, index = self._resolve_track(params)
         return self._mixer_record(track, kind, index)
 
     def _cmd_set_track_mixer(self, params):
-        allowed = {"track_index", "track_type", "target_id", "expected_track_name", "volume", "volume_db", "panning", "sends", "mute", "solo", "arm", "exclusive_solo"}
+        allowed = {"track_index", "track_type", "target_id", "expected_track_name", "volume", "volume_db", "panning", "sends", "mute", "solo", "arm", "exclusive_solo",
+                   "pan_mode", "left_pan", "right_pan", "crossfade", "crossfader", "cue_volume"}
         if set(params) - allowed:
             raise ValueError("Unknown mixer fields")
         track, kind, index = self._resolve_track(params, True)
@@ -1926,6 +2318,17 @@ class AbletonMCP(ControlSurface):
                 changes.append((parameter, "value", value))
         if "volume_db" in params:
             changes.append((mixer.volume, "value", self._value_for_db(mixer.volume, params["volume_db"])))
+        for field, labels, attr in (("pan_mode", PAN_MODES, "panning_mode"), ("crossfade", CROSSFADE_ASSIGN, "crossfade_assign")):
+            if field in params:
+                if params[field] not in labels: raise ValueError(field + " must be one of " + ", ".join(labels))
+                if field == "crossfade" and kind == "master": raise ValueError("The master has no crossfade assignment")
+                changes.append((mixer, attr, labels.index(params[field])))
+        for field, attr, master_only in (("left_pan", "left_split_stereo", False), ("right_pan", "right_split_stereo", False),
+                                         ("crossfader", "crossfader", True), ("cue_volume", "cue_volume", True)):
+            if field in params:
+                if master_only and kind != "master": raise ValueError(field + " is a master track control")
+                parameter = getattr(mixer, attr)
+                changes.append((parameter, "value", finite_number(params[field], field, parameter.min, parameter.max)))
         sends = params.get("sends", {})
         if not isinstance(sends, dict) or len(sends) > 64:
             raise ValueError("sends must be an object with at most 64 indices")
@@ -2018,13 +2421,30 @@ class AbletonMCP(ControlSurface):
         # Equality matters: Live may return distinct Python wrappers for one LOM object.
         if not hasattr(self, "_target_identities"):
             self._target_identities = []
-        for token, known in self._target_identities:
-            if same_live_object(known, obj):
-                return token
+        if not hasattr(self, "_identity_index"):
+            self._identity_index, self._identity_keys = {}, {}
+        key = identity_key(obj)
+        if key is not None:
+            # Live objects are found by their pointer: scanning every known object with Live's == costs
+            # seconds once a read lists a few thousand parameters. == still confirms the match.
+            hit = self._identity_index.get(key)
+            if hit is not None and same_live_object(hit[1], obj):
+                return hit[0]
+        else:
+            kind = type(obj)
+            for token, known in self._target_identities:
+                if type(known) is kind and same_live_object(known, obj):
+                    return token
         token = uuid.uuid4().hex
         self._target_identities.append((token, obj))
+        if key is not None:
+            self._identity_index[key] = (token, obj)
+            self._identity_keys[token] = key
         if len(self._target_identities) > MAX_TARGET_IDENTITIES:
-            self._target_identities.pop(0)
+            old_token, _ = self._target_identities.pop(0)
+            old_key = self._identity_keys.pop(old_token, None)
+            if old_key is not None and self._identity_index.get(old_key, (None,))[0] == old_token:
+                del self._identity_index[old_key]
         return token
 
     def _check_identity(self, obj, token, required=False):

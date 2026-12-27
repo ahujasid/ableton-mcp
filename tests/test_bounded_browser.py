@@ -33,3 +33,15 @@ def test_depth_time_and_missing_categories(monkeypatch):
     op=inst._cmd_search_browser({'query':'Deep','max_ms':10})
     monkeypatch.setattr(rs,'_command_clock',lambda:2.)
     assert op.poll()['reason']=='time_limit'
+
+
+def test_search_finds_shallow_items_before_deep_presets():
+    # Live's Audio Effects holds a folder per device, each full of presets; a
+    # depth-first walk spent its whole budget in the first folder's presets.
+    rs=_load_script_module();inst=make_instance(rs)
+    folders=[Item('Device'+str(i),[Item('Preset'+str(j)) for j in range(200)]) for i in range(40)]+[Item('Utility')]
+    inst.application=lambda:types.SimpleNamespace(browser=types.SimpleNamespace(audio_effects=Item('Audio Effects',folders)))
+    op=inst._cmd_search_browser({'query':'Utility','category':'audio_effects','max_nodes':100})
+    result=op.poll()
+    while result is rs._WAIT_FOR_TICK: result=op.poll()
+    assert [r['name'] for r in result['results']]==['Utility']
