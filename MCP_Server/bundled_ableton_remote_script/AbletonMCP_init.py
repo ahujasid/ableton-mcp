@@ -89,6 +89,8 @@ PAN_MODES = ("Stereo", "Split")
 CROSSFADE_ASSIGN = ("A", "None", "B")
 DEVICE_SELECTOR_FIELDS = frozenset(("track_index", "track_type", "target_id", "expected_track_name",
                                     "device_path", "device_index", "device_id", "expected_class"))
+# Clip.quantize grids (Live's RecordQuantization order)
+NOTE_GRIDS = ("None", "1/4", "1/8", "1/8T", "1/8+1/8T", "1/16", "1/16T", "1/16+1/16T", "1/32")
 ROUTING_FIELDS = (("input_type", "input_routing_type"), ("input_channel", "input_routing_channel"),
                   ("output_type", "output_routing_type"), ("output_channel", "output_routing_channel"))
 
@@ -143,6 +145,7 @@ INTEGRATION_COMMANDS = {
     "fire_scene": ("_cmd_fire_scene", True),
     "get_clip_info": ("_cmd_get_clip_info", False),
     "set_clip_properties": ("_cmd_set_clip_properties", True),
+    "edit_clip": ("_cmd_edit_clip", True),
 }
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -2658,6 +2661,37 @@ class AbletonMCP(ControlSurface):
         if "gain" in params: changes.append((clip, "gain", finite_number(params["gain"], "gain", 0, 1)))
         if not changes: raise ValueError("No clip change requested")
         return self._transaction(changes, lambda: self._clip_record(clip, location=params["location"], clip_index=params["clip_index"]))
+
+    def _grid_and_amount(self, params):
+        grid = params.get("grid", "1/16")
+        if grid not in NOTE_GRIDS[1:]: raise ValueError("grid must be one of " + ", ".join(NOTE_GRIDS[1:]))
+        return NOTE_GRIDS.index(grid), finite_number(params.get("amount", 1.0), "amount", .001, 1)
+
+    def _cmd_edit_clip(self, params):
+        """Live's own one-step clip edits: quantize, duplicate_loop (MIDI), crop."""
+        if set(params) - {"track_index", "track_type", "target_id", "expected_track_name", "location", "clip_index", "clip_id",
+                          "action", "grid", "amount"}: raise ValueError("Unknown clip field")
+        action = params.get("action")
+        if action != "quantize" and set(params) & {"grid", "amount"}: raise ValueError("grid and amount are for quantize only")
+        # crop throws away what lies outside the loop or markers: a delete, refused by default.
+        self._check_safety("edit_clip", category="delete" if action == "crop" else "edit")
+        clip = self._addressed_clip(params, True, midi=False)
+        length = float(clip.length)
+        if action == "quantize":
+            clip.quantize(*self._grid_and_amount(params))
+        elif action == "duplicate_loop":
+            if not getattr(clip, "is_midi_clip", False): raise ValueError("duplicate_loop works on MIDI clips")
+            clip.duplicate_loop()
+        elif action == "crop":
+            clip.crop()
+        else:
+            raise ValueError("action must be quantize, duplicate_loop or crop")
+        def report():
+            out = dict(self._clip_record(clip, location=params["location"], clip_index=params["clip_index"]), action=action)
+            if action == "duplicate_loop" and not float(clip.length) > length:
+                raise CommandFailure("mutation_failed", "Clip did not grow")
+            return out
+        return DeferredOperation(report)
 
     def _cmd_get_mixer_state(self, params):
         track, kind, index = self._resolve_track(params)

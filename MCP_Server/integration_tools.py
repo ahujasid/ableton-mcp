@@ -55,6 +55,7 @@ TOOL_DESCRIPTIONS = {
     "fire_scene": (True, 'Launch an identified scene (scene_index, scene_id). Fires every slot in the scene row, so tracks whose slot is empty (with a stop button) stop; also selects the scene and applies its tempo / time signature when enabled. Returns fire_requested without claiming the quantized launch has happened. Playback safety category.'),
     "get_clip_info": (False, "Read one explicitly addressed clip's loop, markers, mute, colour and launch mode, and on audio clips gain (with Live's display), pitch and warping. params: track_index, location (session|arrangement), clip_index."),
     "set_clip_properties": (True, 'Set loop_start/loop_end/looping, start_marker/end_marker, muted, color_index (0..69), launch_mode (0..3); audio clips also gain (0..1; read gain_display_string), pitch_coarse (-48..48), pitch_fine (-50..49), warping, warp_mode (0..6). params: track_index, target_id, location, clip_index, clip_id. Preflighted and verified with rollback.'),
+    "edit_clip": (True, "Live's one-step clip edits. params: track_index, target_id, location, clip_index, clip_id, action: quantize (grid 1/4 | 1/8 | 1/8T | 1/8+1/8T | 1/16 | 1/16T | 1/16+1/16T | 1/32, default 1/16; amount 0.001..1, default 1.0; Live applies the song's swing_amount) | duplicate_loop (MIDI: doubles the loop and its notes) | crop (removes what lies outside the loop, or outside the markers when not looped; delete safety category, refused by default)."),
 }
 
 
