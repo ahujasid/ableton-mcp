@@ -63,6 +63,9 @@ TOOL_DESCRIPTIONS = {
     "delete_arrangement_clip": (True, 'Delete one identified Arrangement clip. params: track_index, target_id, clip_index (from get_arrangement_clips), clip_id. Verified after a tick. Delete safety category.'),
     "get_warp_markers": (False, "Read an audio clip's warp markers (beat_time in beats, sample_time in seconds into the file), whether it is warped, and the sample length in seconds. params: track_index, location, clip_index."),
     "edit_warp_markers": (True, 'Add, move or remove one warp marker on a warped audio clip. params: track_index, target_id, location, clip_index, clip_id, action add (beat_time, optional sample_time in seconds; default keeps the current timing) | move (beat_time, distance in beats) | remove (beat_time; delete safety category). Fails if Live leaves the markers unchanged.'),
+    "get_clip_envelope": (False, "Sample one clip envelope evenly across the clip's loop (or markers), with Live's display text. A sample exactly on a step's start reads the value before the step. params: track_index, location, clip_index, the parameter: mixer volume | panning | send (with send_index), or device_path + device_id + parameter_index + parameter_id (ids optional when reading), optional points (2..256)."),
+    "set_clip_envelope": (True, "Write held steps into a Session clip's envelope, creating it if needed; verified by reading it back. params: track_index, target_id, location=session, clip_index, clip_id, the parameter: mixer volume | panning | send (with send_index), or device_path + device_id + parameter_index + parameter_id, steps [{time (before the clip's end), value | display_value, optional length (default: until the next step; may not run past it)}]. Steps that overlap or share a time are refused before anything is written."),
+    "clear_clip_envelope": (True, 'Remove one clip envelope. params: as set_clip_envelope without steps. Delete safety category.'),
 }
 
 

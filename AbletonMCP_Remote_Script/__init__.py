@@ -153,6 +153,9 @@ INTEGRATION_COMMANDS = {
     "delete_arrangement_clip": ("_cmd_delete_arrangement_clip", True),
     "get_warp_markers": ("_cmd_get_warp_markers", False),
     "edit_warp_markers": ("_cmd_edit_warp_markers", True),
+    "get_clip_envelope": ("_cmd_get_clip_envelope", False),
+    "set_clip_envelope": ("_cmd_set_clip_envelope", True),
+    "clear_clip_envelope": ("_cmd_clear_clip_envelope", True),
 }
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -288,7 +291,7 @@ def apply_changes(changes):
 # Safety categories adapted from PR #155; strict validation and host enforcement.
 SAFETY_CATEGORIES = ("delete", "playback", "mixer", "routing", "structure", "edit", "undo")
 SAFETY_COMMANDS = {
-    "delete": set(("delete_track", "delete_clip", "clear_notes_from_clip", "delete_device", "delete_scene", "remove_notes", "delete_arrangement_clip", "clear_drum_pad", "delete_rack_variation")),
+    "delete": set(("delete_track", "delete_clip", "clear_notes_from_clip", "delete_device", "delete_scene", "remove_notes", "delete_arrangement_clip", "clear_drum_pad", "delete_rack_variation", "clear_clip_envelope")),
     "playback": set(("start_playback", "stop_playback", "fire_clip", "stop_clip", "fire_scene", "stop_all_clips", "jump_to_cue", "back_to_arrangement")),
     "mixer": set(("set_track_mixer", "set_rack_chain")),
     "routing": set(("set_track_routing", "set_track_monitoring", "set_device_routing")),
@@ -2908,6 +2911,111 @@ class AbletonMCP(ControlSurface):
             if after == before: raise CommandFailure("mutation_failed", "Live left the warp markers unchanged (the position may be invalid)")
             return self._target_record(clip, location=params["location"], clip_index=params["clip_index"], action=action, warp_markers=after)
         return DeferredOperation(report)
+
+    # ── Clip envelopes ───────────────────────────────────────────────────────
+
+    ENVELOPE_FIELDS = {"track_index", "track_type", "target_id", "expected_track_name", "location", "clip_index", "clip_id",
+                       "mixer", "send_index", "device_path", "device_id", "parameter_index", "parameter_id"}
+
+    def _envelope_parameter(self, params, writing):
+        """The parameter a clip envelope automates: mixer volume / panning / a send, or a device parameter."""
+        if "mixer" in params:
+            if {"device_path", "parameter_index"} & set(params): raise ValueError("Give mixer or device_path + parameter_index, not both")
+            track, _, _ = self._resolve_track(params, writing)
+            mixer = track.mixer_device
+            if params["mixer"] in ("volume", "panning"): parameter = getattr(mixer, params["mixer"])
+            elif params["mixer"] == "send":
+                sends = list(mixer.sends)
+                parameter = sends[strict_index(params.get("send_index"), "send_index", len(sends))]
+            else: raise ValueError("mixer must be volume, panning or send")
+        else:
+            _, device, _ = self._resolve_device(params, writing)
+            parameters = device.parameters
+            parameter = parameters[strict_index(params.get("parameter_index"), "parameter_index", len(parameters))]
+            self._check_identity(parameter, params.get("parameter_id"), writing)
+        return parameter
+
+    def _clip_span(self, clip):
+        if clip.looping: return float(clip.loop_start), float(clip.loop_end)
+        return float(clip.start_marker), float(clip.end_marker)
+
+    def _cmd_get_clip_envelope(self, params):
+        """Sample one clip envelope at evenly spaced times across the clip's loop (or markers)."""
+        if set(params) - self.ENVELOPE_FIELDS - {"points"}: raise ValueError("Unknown envelope field")
+        clip = self._addressed_clip(params, midi=False)
+        parameter = self._envelope_parameter(params, False)
+        count = strict_index(params.get("points", 17), "points")
+        if not 2 <= count <= 256: raise ValueError("points must be 2..256")
+        envelope = clip.automation_envelope(parameter)
+        out = self._target_record(clip, location=params["location"], clip_index=params["clip_index"], parameter=str(parameter.name),
+                                  has_envelope=envelope is not None)
+        if envelope is not None:
+            start, end = self._clip_span(clip)
+            out["samples"] = []
+            for k in range(count):
+                time = start + (end - start) * k / (count - 1)
+                value = float(envelope.value_at_time(time))
+                sample = {"time": round(time, 6), "value": value}
+                try: sample["display"] = str(parameter.str_for_value(value))
+                except (AttributeError, RuntimeError, TypeError, ValueError): pass
+                out["samples"].append(sample)
+        return out
+
+    def _cmd_set_clip_envelope(self, params):
+        """Write held steps into a Session clip's envelope, verified by reading the envelope back."""
+        if set(params) - self.ENVELOPE_FIELDS - {"steps"}: raise ValueError("Unknown envelope field")
+        if params.get("location") != "session": raise ValueError("Live's API writes clip envelopes only on Session clips")
+        clip = self._addressed_clip(params, True, midi=False)
+        parameter = self._envelope_parameter(params, True)
+        steps = params.get("steps")
+        if not isinstance(steps, list) or not 1 <= len(steps) <= 512: raise ValueError("steps must list 1..512 {time, value | display_value, length}")
+        start, end = self._clip_span(clip)
+        plan = []
+        for step in steps:
+            if not isinstance(step, dict) or set(step) - {"time", "value", "display_value", "length"}: raise ValueError("Unknown step field")
+            time = finite_number(step.get("time"), "time", start, end)
+            if time >= end: raise ValueError("time must be before the clip's end")
+            if ("value" in step) == ("display_value" in step): raise ValueError("Each step needs exactly one of value or display_value")
+            value = (finite_number(step["value"], "value", parameter.min, parameter.max) if "value" in step
+                     else self._value_for_display(parameter, step["display_value"]))
+            if getattr(parameter, "is_quantized", False) and value != int(value): raise ValueError("Quantized value must be an integer")
+            plan.append([time, value, step.get("length")])
+        plan.sort(key=lambda step: step[0])
+        # Overlapping steps would overwrite each other: refuse them before the first write.
+        for k, step in enumerate(plan):
+            following = plan[k + 1][0] if k + 1 < len(plan) else None
+            if following is not None and following - step[0] < .001: raise ValueError("Steps must be at least 0.001 beats apart")
+            if step[2] is None: step[2] = max((end if following is None else following) - step[0], .001)
+            else:
+                step[2] = finite_number(step[2], "length", .001, 1e5)
+                if following is not None and step[2] > following - step[0] + 1e-9: raise ValueError("A step's length runs past the next step's time")
+        envelope = clip.automation_envelope(parameter)
+        created = envelope is None
+        if created: envelope = clip.create_automation_envelope(parameter)
+        for time, value, length in plan: envelope.insert_step(time, length, value)
+        def report():
+            current = clip.automation_envelope(parameter)
+            # Live's value_at_time at a step's exact start still reads the value before it: check mid-step.
+            tolerance = 1e-4 * max(1.0, abs(parameter.max - parameter.min))
+            read = [(t, v, None if current is None else float(current.value_at_time(t + l / 2))) for t, v, l in plan]
+            wrong = [(t, v, got) for t, v, got in read if got is None or abs(got - v) > tolerance]
+            if wrong: raise CommandFailure("readback_mismatch", "Envelope does not hold the written steps", {"time_wanted_read": wrong[:20]})
+            return self._target_record(clip, location="session", clip_index=params["clip_index"], parameter=str(parameter.name), created=created,
+                                       steps=[{"time": t, "value": v, "length": l} for t, v, l in plan])
+        def cleanup(failed):
+            if failed and created: clip.clear_envelope(parameter)
+        return DeferredOperation(report, cleanup)
+
+    def _cmd_clear_clip_envelope(self, params):
+        if set(params) - self.ENVELOPE_FIELDS: raise ValueError("Unknown envelope field")
+        clip = self._addressed_clip(params, True, midi=False)
+        parameter = self._envelope_parameter(params, True)
+        if clip.automation_envelope(parameter) is None: raise ValueError("The clip has no envelope for that parameter")
+        clip.clear_envelope(parameter)
+        def cleared():
+            if clip.automation_envelope(parameter) is not None: raise CommandFailure("delete_unverified", "Envelope is still there; do not automatically retry")
+            return {"cleared": True, "parameter": str(parameter.name)}
+        return DeferredOperation(cleared)
 
     def _cmd_get_mixer_state(self, params):
         track, kind, index = self._resolve_track(params)

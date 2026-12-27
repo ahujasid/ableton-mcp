@@ -19,6 +19,8 @@ PREFIX = "mcp-live"
 DEFAULT_TRACK = re.compile(r"^\d+-(MIDI|Audio)$")
 MAX_DEFAULT_TRACKS = 4
 READ_PREFIXES = ("get_", "check_", "search_")
+# Refused by the safety policy before any write: no undo step, no rollback.
+SAFETY_REFUSAL = re.compile(r"Safety policy refuses|denied by safety configuration|Invalid safety configuration")
 
 
 class LiveToolError(RuntimeError):
@@ -64,6 +66,8 @@ class LiveMcp(object):
         res = self.rpc("tools/call", {"name": tool, "arguments": args})
         text = "\n".join(b.get("text", "") for b in res.get("content", []))
         if res.get("isError") or text.startswith("Error"):
+            if not tool.startswith(READ_PREFIXES) and not SAFETY_REFUSAL.search(text):
+                self.writes += 1  # a failed write's rollback can run a tick later, as a second undo step
             raise LiveToolError("%s: %s" % (tool, text))
         return text
 
@@ -124,22 +128,25 @@ def snapshot(live):
 
 def undo_back_to(live, start):
     """Undo until the set matches start. The budget is the number of writing calls this
-    client made (an upper bound on its undo steps, since refused calls make none), so it
-    stops at the snapshot long before reaching edits from before the run."""
+    client made, plus one per failed write whose rollback may be a second undo step
+    (safety refusals excepted). A write refused by validation makes no undo step but
+    still counts twice, so the budget can exceed the client's steps by those."""
     budget = live.writes
     undone = 0
+    failure = ""
     while undone < budget:
         if snapshot(live) == start:
             return undone
         live.writes -= 1  # undo itself counts as a write; keep the budget fixed
         try:
             live.cmd("undo")
-        except LiveToolError:
+        except LiveToolError as error:
+            failure = str(error)
             break
         undone += 1
     if snapshot(live) == start:
         return undone
-    raise AssertionError("undo did not restore the set after %d steps; close it without saving" % undone)
+    raise AssertionError("undo did not restore the set after %d steps (%s); close it without saving" % (undone, failure or "budget used up"))
 
 
 def sine_wav(seconds=1.0, rate=44100):
