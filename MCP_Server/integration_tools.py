@@ -36,6 +36,7 @@ TOOL_DESCRIPTIONS = {
     "re_enable_automation": (True, "Re-enable overridden automation: no params = song-wide (Live's button; reports the button state, not checked per parameter); or one track with track_index, track_type, target_id, checked per parameter after a tick."),
     "set_track_monitoring": (True, "Set monitoring on an armable audio or MIDI track (not group, return or master tracks). params: track_index, target_id, state (in|auto|off)."),
     "set_track_look": (True, "Track colour and group folding. params: track_index, track_type, target_id, color_index (0..69) and/or folded (boolean, group tracks)."),
+    "back_to_arrangement": (True, "Turn off Back to Arrangement so the Arrangement plays again after Session clips were launched (during playback this stops the launched Session clips; playback safety category). params: {}."),
 }
 
 

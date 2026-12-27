@@ -120,6 +120,7 @@ INTEGRATION_COMMANDS = {
     "re_enable_automation": ("_cmd_re_enable_automation", True),
     "set_track_monitoring": ("_cmd_set_track_monitoring", True),
     "set_track_look": ("_cmd_set_track_look", True),
+    "back_to_arrangement": ("_cmd_back_to_arrangement", True),
 }
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -238,7 +239,7 @@ def apply_changes(changes):
 SAFETY_CATEGORIES = ("delete", "playback", "mixer", "routing", "structure", "edit", "undo")
 SAFETY_COMMANDS = {
     "delete": set(("delete_track", "delete_clip", "clear_notes_from_clip", "delete_device", "delete_scene", "remove_notes", "delete_arrangement_clip", "clear_drum_pad")),
-    "playback": set(("start_playback", "stop_playback", "fire_clip", "stop_clip", "fire_scene", "stop_all_clips", "jump_to_cue")),
+    "playback": set(("start_playback", "stop_playback", "fire_clip", "stop_clip", "fire_scene", "stop_all_clips", "jump_to_cue", "back_to_arrangement")),
     "mixer": set(("set_track_mixer", "set_rack_chain")),
     "routing": set(("set_track_routing", "set_track_monitoring", "set_device_routing")),
     "structure": set(("create_midi_track", "create_audio_track", "create_clip", "create_audio_clip", "duplicate_track", "create_return_track", "create_scene", "duplicate_scene", "move_device", "load_browser_item", "load_instrument_or_effect", "map_rack_magnitude", "duplicate_session_clip_to_arrangement", "insert_device", "insert_rack_chain", "copy_drum_pad")),
@@ -2109,6 +2110,12 @@ class AbletonMCP(ControlSurface):
             if getattr(track, "is_foldable", False): out["folded"] = bool(track.fold_state)
             return out
         return self._transaction(changes, report)
+
+    def _cmd_back_to_arrangement(self, params):
+        if params: raise ValueError("back_to_arrangement takes no parameters")
+        if not self._song.back_to_arranger:
+            return {"back_to_arranger": False, "changed": False}
+        return self._transaction([(self._song, "back_to_arranger", False)], lambda: {"back_to_arranger": bool(self._song.back_to_arranger), "changed": True})
 
     def _cmd_get_mixer_state(self, params):
         track, kind, index = self._resolve_track(params)
