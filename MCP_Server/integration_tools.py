@@ -52,6 +52,7 @@ TOOL_DESCRIPTIONS = {
     "clear_drum_pad": (True, 'Remove everything on one pad. params: track_index, track_type, target_id, device_path, device_id, pad, pad_id. Delete safety category.'),
     "get_scenes": (False, 'Read scenes with identities and their own tempo / time signature / colour settings (null with a reason when unavailable). tempo and the time signature are null while tempo_enabled / time_signature_enabled is off. params: optional limit (1..256).'),
     "set_scene": (True, "Set a scene's tempo (20..999) and tempo_enabled, time_signature_numerator/denominator and time_signature_enabled, color_index (0..69). params: scene_index, scene_id (get_scenes or get_structure). A tempo or time signature is refused unless its switch is on or is turned on in the same call (tempo_enabled / time_signature_enabled true); turning a switch off makes the scene follow the song again. Rename scenes with edit_structure."),
+    "fire_scene": (True, 'Launch an identified scene (scene_index, scene_id). Fires every slot in the scene row, so tracks whose slot is empty (with a stop button) stop; also selects the scene and applies its tempo / time signature when enabled. Returns fire_requested without claiming the quantized launch has happened. Playback safety category.'),
 }
 
 

@@ -140,6 +140,7 @@ INTEGRATION_COMMANDS = {
     "clear_drum_pad": ("_cmd_clear_drum_pad", True),
     "get_scenes": ("_cmd_get_scenes", False),
     "set_scene": ("_cmd_set_scene", True),
+    "fire_scene": ("_cmd_fire_scene", True),
 }
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -2587,6 +2588,13 @@ class AbletonMCP(ControlSurface):
                 if was_on: restore.extend((scene, k, getattr(scene, k)) for k in touched)
         if "color_index" in params: restore.append((scene, "color_index", scene.color_index))
         return self._transaction(changes, lambda: self._scene_record(scene, index), restore_changes=restore)
+
+    def _cmd_fire_scene(self, params):
+        """Launch an identified scene; launch quantization decides when it starts."""
+        if set(params) - {"scene_index", "scene_id"}: raise ValueError("Unknown scene field")
+        scene, index = self._resolve_scene(params)
+        scene.fire()
+        return {"fire_requested": True, "scene_index": index, "name": str(scene.name)}
 
     def _cmd_get_mixer_state(self, params):
         track, kind, index = self._resolve_track(params)
