@@ -177,6 +177,9 @@ DEVICE_OPTIONS = [
 # Looper device calls
 LOOPER_TRANSPORT = ("record", "overdub", "play", "stop")
 LOOPER_EDITS = ("undo", "double_speed", "half_speed", "double_length", "half_length", "export")
+# Groove.base
+GROOVE_BASES = ("1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32")
+GROOVE_AMOUNTS = ("quantization_amount", "random_amount", "timing_amount", "velocity_amount")
 ROUTING_FIELDS = (("input_type", "input_routing_type"), ("input_channel", "input_routing_channel"),
                   ("output_type", "output_routing_type"), ("output_channel", "output_routing_channel"))
 
@@ -255,6 +258,9 @@ INTEGRATION_COMMANDS = {
     "get_take_lanes": ("_cmd_get_take_lanes", False),
     "create_take_lane": ("_cmd_create_take_lane", True),
     "set_take_lane": ("_cmd_set_take_lane", True),
+    "get_grooves": ("_cmd_get_grooves", False),
+    "set_groove": ("_cmd_set_groove", True),
+    "set_clip_groove": ("_cmd_set_clip_groove", True),
 }
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -3631,6 +3637,66 @@ class AbletonMCP(ControlSurface):
         name = params.get("name")
         if not isinstance(name, str) or not name or len(name) > 256: raise ValueError("name must be a non-empty string of at most 256 characters")
         return self._transaction([(lane, "name", name)], lambda: self._target_record(lane, take_lane_index=lane_index, name=str(lane.name)))
+
+    # ── Grooves ──────────────────────────────────────────────────────────────
+
+    def _groove_record(self, groove, index):
+        out = self._target_record(groove, groove_index=index, name=str(groove.name))
+        for key, read in [("base", lambda: GROOVE_BASES[int(groove.base)])] + [(k, lambda k=k: float(getattr(groove, k))) for k in GROOVE_AMOUNTS]:
+            try: out[key] = read()
+            except (AttributeError, RuntimeError, IndexError, TypeError, ValueError) as error:
+                out[key] = None
+                out.setdefault("unavailable", {})[key] = str(error)
+        return out
+
+    def _resolve_groove(self, params, writing):
+        grooves = list(self._song.groove_pool.grooves)
+        if not grooves: raise ValueError("The groove pool is empty: drag a groove in from Live's browser first")
+        index = strict_index(params.get("groove_index"), "groove_index", len(grooves))
+        self._check_identity(grooves[index], params.get("groove_id"), writing)
+        return grooves[index], index
+
+    def _cmd_get_grooves(self, params):
+        if params: raise ValueError("get_grooves takes no parameters")
+        out = {"grooves": [self._groove_record(g, i) for i, g in enumerate(list(self._song.groove_pool.grooves)[:256])]}
+        try: out["global_groove_amount"] = float(self._song.groove_amount)
+        except (AttributeError, RuntimeError) as error: out.update(global_groove_amount=None, unavailable={"global_groove_amount": str(error)})
+        return out
+
+    def _cmd_set_groove(self, params):
+        """Change one groove in the pool: name, base grid and its amounts (velocity -100..100, the others 0..100)."""
+        if set(params) - {"groove_index", "groove_id", "name", "base"} - set(GROOVE_AMOUNTS): raise ValueError("Unknown groove field")
+        groove, index = self._resolve_groove(params, True)
+        changes = []
+        if "name" in params:
+            if not isinstance(params["name"], str) or not params["name"] or len(params["name"]) > 256: raise ValueError("name must be a non-empty string")
+            changes.append((groove, "name", params["name"]))
+        if "base" in params:
+            if params["base"] not in GROOVE_BASES: raise ValueError("base must be one of " + ", ".join(GROOVE_BASES))
+            changes.append((groove, "base", GROOVE_BASES.index(params["base"])))
+        for key in GROOVE_AMOUNTS:
+            # Live's groove Velocity runs -100..100 (negative reverses the groove's velocity effect).
+            if key in params: changes.append((groove, key, finite_number(params[key], key, -100 if key == "velocity_amount" else 0, 100)))
+        if not changes: raise ValueError("No groove change requested")
+        return self._transaction(changes, lambda: self._groove_record(groove, index))
+
+    def _cmd_set_clip_groove(self, params):
+        """Assign a pool groove to a clip. Live's API can assign a groove but not remove one."""
+        if set(params) - {"track_index", "track_type", "target_id", "expected_track_name", "location", "clip_index", "clip_id", "groove_index", "groove_id"}:
+            raise ValueError("Unknown clip groove field")
+        clip = self._addressed_clip(params, True, midi=False)
+        groove, index = self._resolve_groove(params, True)
+        before = clip.groove
+        clip.groove = groove
+        def report():
+            if clip.groove is None or not same_live_object(clip.groove, groove): raise CommandFailure("readback_mismatch", "Clip groove did not change")
+            return self._target_record(clip, location=params["location"], clip_index=params["clip_index"], groove=self._groove_record(groove, index))
+        def cleanup(failed):
+            if not failed: return
+            if before is not None: clip.groove = before
+            elif clip.groove is not None:
+                raise CommandFailure("rollback_failed", "Live's API can't remove a groove: the clip keeps it", {"rollback_complete": False})
+        return DeferredOperation(report, cleanup)
 
     def _cmd_get_mixer_state(self, params):
         track, kind, index = self._resolve_track(params)

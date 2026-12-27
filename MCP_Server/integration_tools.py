@@ -79,6 +79,9 @@ TOOL_DESCRIPTIONS = {
     "get_take_lanes": (False, "A track's take lanes (Arrangement comping) with identities and the clips on each. params: track_index, optional target_id (regular tracks only)."),
     "create_take_lane": (True, "Add a take lane to a regular track, optionally named (non-empty). params: track_index, target_id, optional name. Live's API can't delete take lanes (undo removes one). Structure safety category. named_in_separate_undo_step: true means Live listed the lane a tick late, so undo takes two steps."),
     "set_take_lane": (True, 'Rename a take lane. params: track_index, target_id, take_lane_index, take_lane_id, name.'),
+    "get_grooves": (False, "The groove pool: each groove with its identity, base grid and amounts (velocity_amount -100..100, the others 0..100), plus the set's global groove amount. No params."),
+    "set_groove": (True, 'Change one pool groove: name, base (1/4 | 1/8 | 1/8T | 1/16 | 1/16T | 1/32), quantization_amount, random_amount, timing_amount (0..100), velocity_amount (-100..100; negative reverses the velocity effect). params: groove_index, groove_id.'),
+    "set_clip_groove": (True, "Assign a pool groove to a clip. params: track_index, target_id, location, clip_index, clip_id, groove_index, groove_id. Live's API can't remove a clip's groove (set it to None in the Clip View), so a failed call on a clip that had none can leave the groove assigned (rollback_complete: false)."),
 }
 
 
