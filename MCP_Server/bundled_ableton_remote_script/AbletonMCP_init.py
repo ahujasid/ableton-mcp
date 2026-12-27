@@ -87,6 +87,8 @@ SCRIPT_CAPABILITIES = [
 
 PAN_MODES = ("Stereo", "Split")
 CROSSFADE_ASSIGN = ("A", "None", "B")
+DEVICE_SELECTOR_FIELDS = frozenset(("track_index", "track_type", "target_id", "expected_track_name",
+                                    "device_path", "device_index", "device_id", "expected_class"))
 ROUTING_FIELDS = (("input_type", "input_routing_type"), ("input_channel", "input_routing_channel"),
                   ("output_type", "output_routing_type"), ("output_channel", "output_routing_channel"))
 
@@ -123,6 +125,7 @@ INTEGRATION_COMMANDS = {
     "set_track_monitoring": ("_cmd_set_track_monitoring", True),
     "set_track_look": ("_cmd_set_track_look", True),
     "back_to_arrangement": ("_cmd_back_to_arrangement", True),
+    "set_device_active": ("_cmd_set_device_active", True),
 }
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -2156,6 +2159,20 @@ class AbletonMCP(ControlSurface):
         if not self._song.back_to_arranger:
             return {"back_to_arranger": False, "changed": False}
         return self._transaction([(self._song, "back_to_arranger", False)], lambda: {"back_to_arranger": bool(self._song.back_to_arranger), "changed": True})
+
+    # ── Devices ──────────────────────────────────────────────────────────────
+
+    def _cmd_set_device_active(self, params):
+        """A device's Device On switch."""
+        if set(params) - DEVICE_SELECTOR_FIELDS - {"active"}: raise ValueError("Unknown device field")
+        if type(params.get("active")) is not bool: raise ValueError("active must be boolean")
+        track, device, path = self._resolve_device(params, True)
+        switch = next((p for p in device.parameters if str(getattr(p, "original_name", p.name)) == "Device On"), None)
+        if switch is None: raise ValueError("Device has no Device On switch")
+        if not getattr(switch, "is_enabled", True): raise ValueError("Device On is disabled (mapped to a macro)")
+        value = float(switch.max if params["active"] else switch.min)
+        return self._transaction([(switch, "value", value)], lambda: self._target_record(device, device_path=path,
+            device_on=switch.value > (switch.min + switch.max) / 2.0, is_active=bool(device.is_active)))
 
     def _cmd_get_mixer_state(self, params):
         track, kind, index = self._resolve_track(params)
