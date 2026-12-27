@@ -2809,6 +2809,28 @@ class AbletonMCP(ControlSurface):
                 out.setdefault("unavailable", {})[key] = str(error)
         return out
 
+    def _clip_gain_for_db(self, clip, db):
+        """Clips have no str_for_value: probe gain values and read gain_display_string, all in this tick
+        (one undo step), then put the old gain back before the real write."""
+        old = float(clip.gain)
+        def db_at(value):
+            clip.gain = value
+            text = str(clip.gain_display_string).strip()
+            match = re.fullmatch(r"(-?inf|[-+]?\d+(?:\.\d+)?)\s*dB", text, re.I)
+            if not match: raise ValueError("Unreadable clip gain display %r" % text)
+            return float(match.group(1))
+        try:
+            low, high = db_at(0.0), db_at(1.0)
+            if not low - 1e-6 <= db <= high + 1e-6: raise ValueError("gain_db must be within this clip's range %s..%.2f dB" % (low, high))
+            lo, hi = 0.0, 1.0
+            for _ in range(40):
+                mid = (lo + hi) / 2
+                if db_at(mid) < db: lo = mid
+                else: hi = mid
+            return min((lo, hi), key=lambda v: abs(db_at(v) - db))
+        finally:
+            clip.gain = old
+
     def _cmd_get_clip_info(self, params):
         if set(params) - {"track_index", "track_type", "target_id", "expected_track_name", "location", "clip_index", "clip_id", "take_lane_index", "take_lane_id"}: raise ValueError("Unknown clip field")
         clip = self._addressed_clip(params, midi=False)
@@ -2818,7 +2840,7 @@ class AbletonMCP(ControlSurface):
         """Loop, markers, mute, colour and launch mode; on audio clips gain, pitch and warping."""
         selector = {"track_index", "track_type", "target_id", "expected_track_name", "location", "clip_index", "clip_id", "take_lane_index", "take_lane_id"}
         floats = {"loop_start", "loop_end", "start_marker", "end_marker"}
-        audio_only = {"gain", "pitch_coarse", "pitch_fine", "warping", "warp_mode"}
+        audio_only = {"gain", "gain_db", "pitch_coarse", "pitch_fine", "warping", "warp_mode"}
         if set(params) - selector - floats - audio_only - {"looping", "muted", "color_index", "launch_mode"}: raise ValueError("Unknown clip field")
         clip = self._addressed_clip(params, True, midi=False)
         if set(params) & audio_only and not getattr(clip, "is_audio_clip", False): raise ValueError("gain, pitch and warping exist only on audio clips")
@@ -2847,7 +2869,9 @@ class AbletonMCP(ControlSurface):
                 raise ValueError("pitch_coarse must be an integer -48..48")
             changes.append((clip, "pitch_coarse", params["pitch_coarse"]))
         if "pitch_fine" in params: changes.append((clip, "pitch_fine", finite_number(params["pitch_fine"], "pitch_fine", -50, 49)))
+        if "gain" in params and "gain_db" in params: raise ValueError("Specify gain or gain_db, not both")
         if "gain" in params: changes.append((clip, "gain", finite_number(params["gain"], "gain", 0, 1)))
+        if "gain_db" in params: changes.append((clip, "gain", self._clip_gain_for_db(clip, finite_number(params["gain_db"], "gain_db", -1000, 100))))
         if not changes: raise ValueError("No clip change requested")
         return self._transaction(changes, lambda: self._clip_record(clip, location=params["location"], clip_index=params["clip_index"]))
 
