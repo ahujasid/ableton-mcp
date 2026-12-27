@@ -114,6 +114,7 @@ def snapshot(live):
     transport = live.cmd("get_transport")
     return {"tracks": [t["name"] for t in structure["tracks"]],
             "scenes": [s["name"] for s in structure["scenes"]],
+            "returns": live.call("get_session_info")["return_track_count"],
             "locators": [(c["name"], c["time"]) for c in live.call("get_locators")["locators"]],
             "song": {k: transport[k] for k in ("tempo", "signature_numerator", "signature_denominator", "metronome")}}
 

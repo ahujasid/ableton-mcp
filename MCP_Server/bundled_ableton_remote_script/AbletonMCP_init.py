@@ -1729,7 +1729,7 @@ class AbletonMCP(ControlSurface):
 
     def _cmd_edit_structure(self, params):
         action = params.get("action")
-        actions = {"create_track", "create_scene", "duplicate_track", "duplicate_scene", "duplicate_clip", "delete_track", "delete_scene", "delete_clip", "rename_track", "rename_scene", "rename_clip"}
+        actions = {"create_track", "create_return_track", "create_scene", "duplicate_track", "duplicate_scene", "duplicate_clip", "delete_track", "delete_scene", "delete_clip", "rename_track", "rename_scene", "rename_clip"}
         if action not in actions:
             raise ValueError("Unsupported structural action")
         if set(params) - {"action", "track_index", "track_type", "target_id", "expected_track_name", "scene_index", "scene_id", "clip_index", "clip_id", "destination_index", "destination_slot_id", "kind", "name", "clip_length"}:
@@ -1765,6 +1765,28 @@ class AbletonMCP(ControlSurface):
                 if index is None: raise CommandFailure("stale_target", "Created track disappeared")
                 return self._target_record(track, track_index=index, track_type="track")
             return DeferredOperation(report, lambda failed: self._owned_track_cleanup(track) if failed else None)
+        if action == "create_return_track":
+            if set(params) - {"action", "name"}:
+                raise ValueError("create_return_track takes only name")
+            def remove_return(owned):
+                matches = [i for i, t in enumerate(self._song.return_tracks) if same_live_object(t, owned)]
+                if len(matches) != 1:
+                    raise CommandFailure("cleanup_failed", "Could not identify the created return track", {"matches": len(matches)})
+                self._song.delete_return_track(matches[0])
+            owned = self._create_owned(lambda: self._song.return_tracks, self._song.create_return_track, remove_return)
+            try:
+                if name is not None: owned.name = name
+            except Exception as error:
+                try:
+                    remove_return(owned)
+                except Exception as cleanup_error:
+                    raise CommandFailure("compound_create_failed", str(error), {"rollback_complete": False, "cleanup_error": str(cleanup_error)})
+                raise CommandFailure("compound_create_failed", str(error), {"rollback_requested": True})
+            def report():
+                index = next((i for i, t in enumerate(self._song.return_tracks) if same_live_object(t, owned)), None)
+                if index is None: raise CommandFailure("stale_target", "Created return track disappeared")
+                return self._target_record(owned, track_type="return", track_index=index)
+            return DeferredOperation(report, lambda failed: remove_return(owned) if failed else None)
         if action in ("create_scene", "duplicate_scene", "delete_scene", "rename_scene"):
             if action != "create_scene": scene, index = self._resolve_scene(params)
             if action == "rename_scene":
