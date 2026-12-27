@@ -174,6 +174,9 @@ DEVICE_OPTIONS = [
         ("tempo", "tempo", "ro", None, None),
     ]),
 ]
+# Looper device calls
+LOOPER_TRANSPORT = ("record", "overdub", "play", "stop")
+LOOPER_EDITS = ("undo", "double_speed", "half_speed", "double_length", "half_length", "export")
 ROUTING_FIELDS = (("input_type", "input_routing_type"), ("input_channel", "input_routing_channel"),
                   ("output_type", "output_routing_type"), ("output_channel", "output_routing_channel"))
 
@@ -246,6 +249,9 @@ INTEGRATION_COMMANDS = {
     "set_device_options": ("_cmd_set_device_options", True),
     "get_wavetable_modulation": ("_cmd_get_wavetable_modulation", False),
     "set_wavetable_modulation": ("_cmd_set_wavetable_modulation", True),
+    "looper_transport": ("_cmd_looper_transport", True),
+    "looper_edit": ("_cmd_looper_edit", True),
+    "clear_looper": ("_cmd_clear_looper", True),
 }
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -381,8 +387,8 @@ def apply_changes(changes):
 # Safety categories adapted from PR #155; strict validation and host enforcement.
 SAFETY_CATEGORIES = ("delete", "playback", "mixer", "routing", "structure", "edit", "undo")
 SAFETY_COMMANDS = {
-    "delete": set(("delete_track", "delete_clip", "clear_notes_from_clip", "delete_device", "delete_scene", "remove_notes", "delete_arrangement_clip", "clear_drum_pad", "delete_rack_variation", "clear_clip_envelope")),
-    "playback": set(("start_playback", "stop_playback", "fire_clip", "stop_clip", "fire_scene", "stop_all_clips", "jump_to_cue", "back_to_arrangement")),
+    "delete": set(("delete_track", "delete_clip", "clear_notes_from_clip", "delete_device", "delete_scene", "remove_notes", "delete_arrangement_clip", "clear_drum_pad", "delete_rack_variation", "clear_clip_envelope", "clear_looper")),
+    "playback": set(("start_playback", "stop_playback", "fire_clip", "stop_clip", "fire_scene", "stop_all_clips", "jump_to_cue", "back_to_arrangement", "looper_transport")),
     "mixer": set(("set_track_mixer", "set_rack_chain")),
     "routing": set(("set_track_routing", "set_track_monitoring", "set_device_routing")),
     "structure": set(("create_midi_track", "create_audio_track", "create_clip", "create_audio_clip", "duplicate_track", "create_return_track", "create_scene", "duplicate_scene", "move_device", "load_browser_item", "load_instrument_or_effect", "map_rack_magnitude", "duplicate_session_clip_to_arrangement", "insert_device", "insert_rack_chain", "copy_drum_pad", "capture_midi", "create_arrangement_clip")),
@@ -3497,6 +3503,69 @@ class AbletonMCP(ControlSurface):
                 try: device.set_modulation_value(state["row"], source, state["before"])
                 except (RuntimeError, IndexError, ValueError, TypeError): pass
         return DeferredOperation(step, cleanup)
+
+    # ── Looper ───────────────────────────────────────────────────────────────
+
+    def _looper(self, params, writing=False):
+        _, device, path = self._resolve_device(params, writing)
+        if self._options_kind(device)[0] != "Looper": raise ValueError("Selected device is not a Looper")
+        return device, path
+
+    def _looper_record(self, device, path, **fields):
+        out = self._target_record(device, device_path=path, **fields)
+        state = next((p for p in device.parameters if str(p.name) == "State"), None)
+        for key, read in (("state", lambda: str(state.str_for_value(state.value)).strip()),
+                          # Looper reports its loop length only once recording stops.
+                          ("loop_length", lambda: float(device.loop_length)), ("tempo", lambda: float(device.tempo))):
+            try: out[key] = read()
+            except (AttributeError, RuntimeError, TypeError, ValueError) as error:
+                out[key] = None
+                out.setdefault("unavailable", {})[key] = str(error)
+        return out
+
+    def _cmd_looper_transport(self, params):
+        """Looper record, overdub, play or stop; Live decides when (Looper's own quantization)."""
+        if set(params) - DEVICE_SELECTOR_FIELDS - {"action"}: raise ValueError("Unknown Looper field")
+        device, path = self._looper(params, True)
+        if params.get("action") not in LOOPER_TRANSPORT: raise ValueError("action must be one of " + ", ".join(LOOPER_TRANSPORT))
+        getattr(device, params["action"])()
+        return DeferredOperation(lambda: self._looper_record(device, path, requested=params["action"]))
+
+    def _cmd_looper_edit(self, params):
+        """Looper undo, double/half speed or length, or export the loop to an empty audio clip slot."""
+        if set(params) - DEVICE_SELECTOR_FIELDS - {"action", "export_track_index", "export_track_id", "export_clip_index"}: raise ValueError("Unknown Looper field")
+        device, path = self._looper(params, True)
+        action = params.get("action")
+        if action not in LOOPER_EDITS: raise ValueError("action must be one of " + ", ".join(LOOPER_EDITS))
+        if action != "export":
+            if {"export_track_index", "export_track_id", "export_clip_index"} & set(params): raise ValueError("export_* fields apply to export")
+            getattr(device, action)()
+            return DeferredOperation(lambda: self._looper_record(device, path, action=action))
+        tracks = list(self._song.tracks)
+        target = tracks[strict_index(params.get("export_track_index"), "export_track_index", len(tracks))]
+        self._check_identity(target, params.get("export_track_id"), True)
+        if not getattr(target, "has_audio_input", False): raise ValueError("Export goes to an audio track")
+        if getattr(target, "is_frozen", False): raise ValueError("Export can't go to a frozen track")
+        slots = list(target.clip_slots)
+        slot = slots[strict_index(params.get("export_clip_index"), "export_clip_index", len(slots))]
+        if slot.has_clip: raise ValueError("Export slot is not empty")
+        if not float(device.loop_length) > 0: raise ValueError("Looper holds no recorded loop to export")
+        device.export_to_clip_slot(slot)
+        waited = [0]
+        def exported():
+            # Live makes no clip unless the engine runs and Looper holds a fixed-length loop and isn't recording.
+            if not slot.has_clip:
+                waited[0] += 1
+                if waited[0] < 10: return _WAIT_FOR_TICK
+                raise CommandFailure("mutation_failed", "Live made no clip from the Looper")
+            return self._looper_record(device, path, action=action, exported=self._target_record(slot.clip))
+        return DeferredOperation(exported, max_ticks=20)
+
+    def _cmd_clear_looper(self, params):
+        if set(params) - DEVICE_SELECTOR_FIELDS: raise ValueError("Unknown Looper field")
+        device, path = self._looper(params, True)
+        device.clear()
+        return DeferredOperation(lambda: self._looper_record(device, path, action="clear"))
 
     def _cmd_get_mixer_state(self, params):
         track, kind, index = self._resolve_track(params)
