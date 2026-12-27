@@ -128,6 +128,7 @@ INTEGRATION_COMMANDS = {
     "set_device_active": ("_cmd_set_device_active", True),
     "delete_device": ("_cmd_delete_device", True),
     "move_device": ("_cmd_move_device", True),
+    "insert_device": ("_cmd_insert_device", True),
 }
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -2221,6 +2222,34 @@ class AbletonMCP(ControlSurface):
                 raise CommandFailure("move_unverified", "Device is still at its old position; Live may have refused the move")
             return self._target_record(device, track_index=dindex, track_type=dkind, device_path=[index])
         return DeferredOperation(moved)
+
+    def _cmd_insert_device(self, params):
+        """Insert a native Live device by its browser name (Live 12.3+), on a track or in a rack chain."""
+        if set(params) - {"track_index", "track_type", "target_id", "expected_track_name", "device_name", "index", "chain_path"}:
+            raise ValueError("Unknown insert field")
+        track, kind, tindex = self._resolve_track(params, True)
+        name = params.get("device_name")
+        if not isinstance(name, str) or not name.strip() or len(name) > 128: raise ValueError("device_name must name a Live device")
+        chain_path = params.get("chain_path", [])
+        if not isinstance(chain_path, list) or len(chain_path) % 2 or len(chain_path) > 8: raise ValueError("chain_path must be [device, chain, ...] pairs")
+        container = track
+        for offset in range(0, len(chain_path), 2):
+            rack = container.devices[strict_index(chain_path[offset], "device_index", len(container.devices))]
+            if not getattr(rack, "can_have_chains", False): raise ValueError("Device has no chains")
+            container = rack.chains[strict_index(chain_path[offset + 1], "chain_index", len(rack.chains))]
+        insert = getattr(container, "insert_device", None)
+        if not callable(insert): raise ValueError("insert_device needs Live 12.3 or later")
+        index = params.get("index")
+        if index is not None: index = strict_index(index, "index", len(container.devices) + 1)
+        def remove(owned):
+            matches = [i for i, d in enumerate(container.devices) if same_live_object(d, owned)]
+            if len(matches) == 1: container.delete_device(matches[0])
+        owned = self._create_owned(lambda: container.devices, lambda: insert(name) if index is None else insert(name, index), remove)
+        def report():
+            at = next((i for i, d in enumerate(container.devices) if same_live_object(d, owned)), None)
+            if at is None: raise CommandFailure("stale_target", "Inserted device disappeared")
+            return self._target_record(owned, track_index=tindex, track_type=kind, device_path=chain_path + [at], class_name=str(owned.class_name))
+        return DeferredOperation(report, lambda failed: remove(owned) if failed else None)
 
     def _cmd_get_mixer_state(self, params):
         track, kind, index = self._resolve_track(params)
