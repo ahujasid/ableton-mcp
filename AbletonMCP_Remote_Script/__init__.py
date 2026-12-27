@@ -1834,10 +1834,12 @@ class AbletonMCP(ControlSurface):
         return self._device_record(rack, path, [128])
 
     def _cmd_set_rack_chain(self, params):
-        if set(params) - {"track_index", "track_type", "target_id", "expected_track_name", "device_path", "device_index", "device_id", "expected_class", "chain_index", "chain_id", "mute", "solo", "volume", "panning"}:
+        if set(params) - {"track_index", "track_type", "target_id", "expected_track_name", "device_path", "device_index", "device_id", "expected_class", "chain_index", "chain_id", "mute", "solo", "volume", "panning",
+                          "name", "color_index", "volume_db", "in_note", "out_note", "choke_group"}:
             raise ValueError("Unknown device edit field")
         _, rack, path = self._resolve_device(params, True)
         if not getattr(rack, "can_have_chains", False): raise ValueError("Selected device is not a rack")
+        if "volume" in params and "volume_db" in params: raise ValueError("Specify volume or volume_db, not both")
         index = strict_index(params.get("chain_index"), "chain_index", len(rack.chains))
         chain = rack.chains[index]
         self._check_identity(chain, params.get("chain_id"), True)
@@ -1850,8 +1852,38 @@ class AbletonMCP(ControlSurface):
             if key in params:
                 p = getattr(chain.mixer_device, key)
                 changes.append((p, "value", finite_number(params[key], key, p.min, p.max)))
+        if "volume_db" in params:
+            changes.append((chain.mixer_device.volume, "value", self._value_for_db(chain.mixer_device.volume, params["volume_db"])))
+        if "name" in params:
+            if not isinstance(params["name"], str) or len(params["name"]) > 256: raise ValueError("name must be a string of at most 256 characters")
+            changes.append((chain, "name", params["name"]))
+        if "color_index" in params:
+            color = strict_index(params["color_index"], "color_index")
+            if color > 69: raise ValueError("color_index must be 0..69")
+            changes.append((chain, "color_index", color))
+        drum = self._is_drum_rack(rack)
+        for key, high in (("in_note", 127), ("out_note", 127), ("choke_group", 16)):
+            if key in params:
+                if not drum: raise ValueError(key + " exists only on Drum Rack chains")
+                if not hasattr(chain, key): raise ValueError(key + " needs Live 12.3 or later" if key == "in_note" else key + " is unsupported on this host")
+                # in_note -1 is Live's "All Notes" setting.
+                value = -1 if key == "in_note" and params[key] == -1 and type(params[key]) is int else strict_index(params[key], key)
+                if value > high: raise ValueError("%s must be %s..%d" % (key, "-1" if key == "in_note" else "0", high))
+                changes.append((chain, key, value))
         if not changes: raise ValueError("No rack chain change requested")
-        return self._transaction(changes, lambda: self._target_record(chain, chain_index=index))
+        return self._transaction(changes, lambda: self._chain_report(chain, index, drum))
+
+    def _chain_report(self, chain, index, drum):
+        out = self._target_record(chain, chain_index=index, name=str(chain.name), mute=bool(chain.mute), solo=bool(chain.solo))
+        reads = [("color_index", lambda: int(chain.color_index)), ("volume", lambda: self._parameter_report(chain.mixer_device.volume, "dB")),
+                 ("panning", lambda: self._parameter_report(chain.mixer_device.panning, "pan"))]
+        if drum: reads += [(k, lambda k=k: int(getattr(chain, k))) for k in ("in_note", "out_note", "choke_group")]
+        for key, read in reads:
+            try: out[key] = read()
+            except (AttributeError, RuntimeError, TypeError, ValueError) as error:
+                out[key] = None
+                out.setdefault("unavailable", {})[key] = str(error)
+        return out
 
     def _cmd_get_simpler(self, params):
         _, dev, path = self._resolve_device(params)
