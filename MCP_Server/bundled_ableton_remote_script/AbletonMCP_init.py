@@ -1372,9 +1372,15 @@ class AbletonMCP(ControlSurface):
                 try: item, path, depth = next(stack[-1])
                 except StopIteration:
                     stack.pop(); continue
+                except (AttributeError, RuntimeError):
+                    stack.pop()
+                    state["truncated"] = True; state["reason"] = "unavailable_node"
+                    continue
                 state["visited"] += 1
                 try:
                     name = str(item.name)
+                    if depth:
+                        path += "/" + name[:256]
                     if query.lower() in name.lower():
                         state["results"].append({"name": name[:256], "path": path[:1024], "uri": str(getattr(item, "uri", ""))[:2048], "is_loadable": bool(getattr(item, "is_loadable", False))})
                     if depth >= max_depth:
@@ -1383,7 +1389,7 @@ class AbletonMCP(ControlSurface):
                         # Capture parent path/depth now; do not close over mutable loop variables.
                         def children(source, parent_path, parent_depth):
                             for child in source:
-                                yield child, parent_path + "/" + str(child.name)[:256], parent_depth + 1
+                                yield child, parent_path, parent_depth + 1
                         stack.append(iter(children(getattr(item, "children", ()), path, depth)))
                 except (AttributeError, RuntimeError):
                     state["truncated"] = True; state["reason"] = "unavailable_node"
@@ -1895,7 +1901,12 @@ class AbletonMCP(ControlSurface):
                 lo = mid
             else:
                 hi = mid
-        return hi
+        # A monotone display can jump from silence to its finite floor.
+        # Check both sides of the jump before committing a fader change.
+        value = min((lo, hi), key=lambda v: abs(read(v) - wanted))
+        if abs(read(value) - wanted) > 0.050001:  # half a 0.1 dB display step
+            raise ValueError("Requested dB cannot be represented by this fader")
+        return value
 
     def _mixer_record(self, track, kind, index):
         mixer = track.mixer_device
@@ -2143,31 +2154,28 @@ class AbletonMCP(ControlSurface):
             self.log_message("Error setting track name: " + str(e))
             raise
     
+    def _session_slot(self, track_index, clip_index, require_clip=True):
+        tracks = self._song.tracks
+        if track_index < 0 or track_index >= len(tracks):
+            raise IndexError("Track index out of range")
+        slots = tracks[track_index].clip_slots
+        if clip_index < 0 or clip_index >= len(slots):
+            raise IndexError("Clip index out of range")
+        slot = slots[clip_index]
+        if require_clip and not slot.has_clip:
+            raise Exception("No clip in slot")
+        return slot
+
     def _create_clip(self, track_index, clip_index, length):
         """Create a new MIDI clip in the specified track and clip slot"""
         try:
-            if track_index < 0 or track_index >= len(self._song.tracks):
-                raise IndexError("Track index out of range")
-            
-            track = self._song.tracks[track_index]
-            
-            if clip_index < 0 or clip_index >= len(track.clip_slots):
-                raise IndexError("Clip index out of range")
-            
-            clip_slot = track.clip_slots[clip_index]
-            
-            # Check if the clip slot already has a clip
+            clip_slot = self._session_slot(track_index, clip_index, require_clip=False)
             if clip_slot.has_clip:
                 raise Exception("Clip slot already has a clip")
             
-            # Create the clip
             clip_slot.create_clip(length)
-            
-            result = {
-                "name": clip_slot.clip.name,
-                "length": clip_slot.clip.length
-            }
-            return result
+            clip = clip_slot.clip
+            return {"name": clip.name, "length": clip.length}
         except Exception as e:
             self.log_message("Error creating clip: " + str(e))
             raise
@@ -2223,21 +2231,7 @@ class AbletonMCP(ControlSurface):
     def _add_notes_to_clip(self, track_index, clip_index, notes):
         """Add MIDI notes to a clip"""
         try:
-            if track_index < 0 or track_index >= len(self._song.tracks):
-                raise IndexError("Track index out of range")
-            
-            track = self._song.tracks[track_index]
-            
-            if clip_index < 0 or clip_index >= len(track.clip_slots):
-                raise IndexError("Clip index out of range")
-            
-            clip_slot = track.clip_slots[clip_index]
-            
-            if not clip_slot.has_clip:
-                raise Exception("No clip in slot")
-            
-            clip = clip_slot.clip
-
+            clip = self._session_slot(track_index, clip_index).clip
             if not getattr(clip, "is_midi_clip", False):
                 raise Exception("Clip is not a MIDI clip")
 
@@ -2283,26 +2277,9 @@ class AbletonMCP(ControlSurface):
     def _set_clip_name(self, track_index, clip_index, name):
         """Set the name of a clip"""
         try:
-            if track_index < 0 or track_index >= len(self._song.tracks):
-                raise IndexError("Track index out of range")
-            
-            track = self._song.tracks[track_index]
-            
-            if clip_index < 0 or clip_index >= len(track.clip_slots):
-                raise IndexError("Clip index out of range")
-            
-            clip_slot = track.clip_slots[clip_index]
-            
-            if not clip_slot.has_clip:
-                raise Exception("No clip in slot")
-            
-            clip = clip_slot.clip
+            clip = self._session_slot(track_index, clip_index).clip
             clip.name = name
-            
-            result = {
-                "name": clip.name
-            }
-            return result
+            return {"name": clip.name}
         except Exception as e:
             self.log_message("Error setting clip name: " + str(e))
             raise
@@ -2338,25 +2315,8 @@ class AbletonMCP(ControlSurface):
     def _fire_clip(self, track_index, clip_index):
         """Fire a clip"""
         try:
-            if track_index < 0 or track_index >= len(self._song.tracks):
-                raise IndexError("Track index out of range")
-            
-            track = self._song.tracks[track_index]
-            
-            if clip_index < 0 or clip_index >= len(track.clip_slots):
-                raise IndexError("Clip index out of range")
-            
-            clip_slot = track.clip_slots[clip_index]
-            
-            if not clip_slot.has_clip:
-                raise Exception("No clip in slot")
-            
-            clip_slot.fire()
-            
-            result = {
-                "fired": True
-            }
-            return result
+            self._session_slot(track_index, clip_index).fire()
+            return {"fired": True}
         except Exception as e:
             self.log_message("Error firing clip: " + str(e))
             raise
@@ -2364,22 +2324,8 @@ class AbletonMCP(ControlSurface):
     def _stop_clip(self, track_index, clip_index):
         """Stop a clip"""
         try:
-            if track_index < 0 or track_index >= len(self._song.tracks):
-                raise IndexError("Track index out of range")
-            
-            track = self._song.tracks[track_index]
-            
-            if clip_index < 0 or clip_index >= len(track.clip_slots):
-                raise IndexError("Clip index out of range")
-            
-            clip_slot = track.clip_slots[clip_index]
-            
-            clip_slot.stop()
-            
-            result = {
-                "stopped": True
-            }
-            return result
+            self._session_slot(track_index, clip_index, require_clip=False).stop()
+            return {"stopped": True}
         except Exception as e:
             self.log_message("Error stopping clip: " + str(e))
             raise
@@ -2387,16 +2333,7 @@ class AbletonMCP(ControlSurface):
     def _delete_clip(self, track_index, clip_index):
         """Delete the clip in the given clip slot, freeing the slot for reuse."""
         try:
-            if track_index < 0 or track_index >= len(self._song.tracks):
-                raise IndexError("Track index out of range")
-
-            track = self._song.tracks[track_index]
-
-            if clip_index < 0 or clip_index >= len(track.clip_slots):
-                raise IndexError("Clip index out of range")
-
-            clip_slot = track.clip_slots[clip_index]
-
+            clip_slot = self._session_slot(track_index, clip_index, require_clip=False)
             if not clip_slot.has_clip:
                 return {"deleted": False, "reason": "Clip slot was already empty"}
 
@@ -2460,62 +2397,35 @@ class AbletonMCP(ControlSurface):
             raise
 
     def _clear_notes_from_clip(self, track_index, clip_index):
-        """Remove all MIDI notes from a Session clip.
-
-        Pairs with _add_notes_to_clip to make a real replace (clear, then add),
-        which the write-only API otherwise can't do. Counts notes first so the
-        result can report how many were removed.
-        """
+        """Remove all MIDI notes from a Session clip after a successful read."""
         try:
-            if track_index < 0 or track_index >= len(self._song.tracks):
-                raise IndexError("Track index out of range")
-
-            track = self._song.tracks[track_index]
-
-            if clip_index < 0 or clip_index >= len(track.clip_slots):
-                raise IndexError("Clip index out of range")
-
-            clip_slot = track.clip_slots[clip_index]
-
-            if not clip_slot.has_clip:
-                raise Exception("No clip in slot")
-
-            clip = clip_slot.clip
-
+            clip = self._session_slot(track_index, clip_index).clip
             if not clip.is_midi_clip:
                 raise Exception("Clip is not a MIDI clip; no notes to clear")
 
             self._checked_midi_clip_type_for_write(clip)
 
-            length = clip.length
-
-            # Count existing notes for the report (best-effort; never fatal).
-            cleared = 0
-            try:
-                getter = getattr(clip, "get_notes_extended", None)
-                if getter is not None:
-                    cleared = len(list(getter(0, 128, 0.0, length)))
+            # Count and delete the same notes the reader exposes. A failed
+            # read must stop the replacement workflow before any deletion.
+            notes = self._notes_from_clip(clip)
+            by_id = getattr(clip, "remove_notes_by_id", None)
+            if notes and callable(by_id) and all("note_id" in n for n in notes):
+                by_id(tuple(n["note_id"] for n in notes))
+            elif notes:
+                starts = [finite_number(n["start_time"], "note start") for n in notes]
+                start = min(0.0, min(starts))
+                span = max(starts) - start + 1.0
+                remover = getattr(clip, "remove_notes_extended", None)
+                if callable(remover):
+                    remover(0, 128, start, span)
                 else:
-                    cleared = len(list(clip.get_notes(0.0, 0, length, 128)))
-            except Exception:
-                cleared = 0
-
-            # Remove every note across the full pitch/time range. Prefer the
-            # modern API (Live 11+); fall back to the legacy signature. Argument
-            # order mirrors the get/remove _extended family:
-            #   remove_notes_extended(from_pitch, pitch_span, from_time, time_span)
-            # vs the legacy remove_notes(from_time, from_pitch, time_span, pitch_span).
-            remover = getattr(clip, "remove_notes_extended", None)
-            if remover is not None:
-                remover(0, 128, 0.0, length)
-            else:
-                clip.remove_notes(0.0, 0, length, 128)
+                    clip.remove_notes(start, 0, span, 128)
 
             return {
                 "track_index": track_index,
                 "clip_index": clip_index,
                 "clip_name": clip.name,
-                "cleared_count": cleared,
+                "cleared_count": len(notes),
             }
         except Exception as e:
             self.log_message("Error clearing notes from clip: " + str(e))
@@ -3358,59 +3268,66 @@ class AbletonMCP(ControlSurface):
         }
 
 
+    def _serialize_note(self, note):
+        entry = {
+            "pitch": int(getattr(note, "pitch", 0)),
+            "start_time": float(getattr(note, "start_time", 0.0)),
+            "duration": float(getattr(note, "duration", 0.0)),
+            "velocity": float(getattr(note, "velocity", 0)),
+            "mute": bool(getattr(note, "mute", False)),
+        }
+        for field in ("probability", "velocity_deviation", "release_velocity", "note_id",
+                      "pitch_bend_range", "pressure", "timbre", "slide"):
+            value = getattr(note, field, None)
+            if value is None:
+                continue
+            try:
+                entry[field] = int(value) if field == "note_id" else float(value)
+            except Exception:
+                pass  # Some hosts expose expression fields as non-numeric objects.
+        return entry
+
     def _notes_from_clip(self, clip):
-        """Extract MIDI notes from a clip (incl. MPE/expression when available)."""
-        notes = []
+        """Use the full clip when available, including notes outside the loop."""
         if not clip or not getattr(clip, "is_midi_clip", False):
-            return notes
+            return []
+        read_all = getattr(clip, "get_all_notes_extended", None)
+        if not callable(read_all) and not hasattr(clip, "get_notes_extended") and not hasattr(clip, "get_notes"):
+            raise CommandFailure("note_read_failed", "No MIDI note reader available")
+        try:
+            if callable(read_all):
+                return [self._serialize_note(n) for n in read_all()]
 
-        if hasattr(clip, "get_notes_extended"):
-            try:
-                raw = clip.get_notes_extended(0, 128, 0.0, float(clip.length) + 1.0)
-                for n in raw:
-                    entry = {
-                        "pitch": int(getattr(n, "pitch", 0)),
-                        "start_time": float(getattr(n, "start_time", 0.0)),
-                        "duration": float(getattr(n, "duration", 0.0)),
-                        "velocity": float(getattr(n, "velocity", 0)),
-                        "mute": bool(getattr(n, "mute", False)),
-                    }
-                    for opt, caster in [
-                        ("probability", float),
-                        ("velocity_deviation", float),
-                        ("release_velocity", float),
-                        ("note_id", int),
-                    ]:
-                        if hasattr(n, opt):
-                            try:
-                                entry[opt] = caster(getattr(n, opt))
-                            except Exception:
-                                pass
-                    for opt in ("pitch_bend_range", "pressure", "timbre", "slide"):
-                        if hasattr(n, opt):
-                            try:
-                                entry[opt] = float(getattr(n, opt))
-                            except Exception:
-                                pass
-                    notes.append(entry)
-                return notes
-            except Exception as e:
-                self.log_message("get_notes_extended failed, falling back: " + str(e))
+            start = min(0.0, float(getattr(clip, "start_marker", 0.0)),
+                        float(getattr(clip, "loop_start", 0.0)))
+            end = max(float(clip.length), float(getattr(clip, "end_marker", 0.0)),
+                      float(getattr(clip, "loop_end", 0.0)))
+            span = end - start + 1.0
+            if hasattr(clip, "get_notes_extended"):
+                try:
+                    raw = clip.get_notes_extended(0, 128, start, span)
+                    return [self._serialize_note(n) for n in raw]
+                except Exception:
+                    if not hasattr(clip, "get_notes"):
+                        raise
 
-        if hasattr(clip, "get_notes"):
-            try:
-                raw = clip.get_notes(0.0, 0, float(clip.length) + 1.0, 128)
-                for n in raw:
-                    notes.append({
-                        "pitch": int(n[0]),
-                        "start_time": float(n[1]),
-                        "duration": float(n[2]),
-                        "velocity": float(n[3]),
-                        "mute": bool(n[4]) if len(n) > 4 else False,
-                    })
-            except Exception as e:
-                self.log_message("get_notes failed: " + str(e))
-        return notes
+            return [
+                {"pitch": int(n[0]), "start_time": float(n[1]), "duration": float(n[2]),
+                 "velocity": float(n[3]), "mute": bool(n[4]) if len(n) > 4 else False}
+                for n in clip.get_notes(start, 0, span, 128)
+            ]
+        except Exception as error:
+            raise CommandFailure("note_read_failed", "Cannot read MIDI notes: " + str(error))
+
+
+    def _snapshot_notes(self, clip, info):
+        try:
+            info["notes"] = self._notes_from_clip(clip)
+            info["note_count"] = len(info["notes"])
+        except Exception as error:
+            # Keep other clips available without representing this clip as empty.
+            info["notes_error"] = str(error)
+            info["notes_may_not_match_ui"] = True
 
     def _warp_markers_from_clip(self, clip):
         markers = []
@@ -3554,8 +3471,13 @@ class AbletonMCP(ControlSurface):
             self.log_message("Error serializing rack chains: " + str(e))
         return chains
 
-    def _serialize_clip_common(self, clip):
+    def _serialize_clip_common(self, clip, include_notes=True):
         info = {
+            "name": clip.name,
+            "length": float(clip.length),
+            "color": int(getattr(clip, "color", 0)),
+            "is_midi_clip": bool(getattr(clip, "is_midi_clip", False)),
+            "is_audio_clip": bool(getattr(clip, "is_audio_clip", False)),
             "looping": bool(self._safe_attr(clip, "looping", bool, False)),
             "loop_start": self._safe_attr(clip, "loop_start", float, None),
             "loop_end": self._safe_attr(clip, "loop_end", float, None),
@@ -3575,46 +3497,25 @@ class AbletonMCP(ControlSurface):
         if markers:
             info["warp_markers"] = markers
             info["warp_marker_count"] = len(markers)
-        return dict((k, v) for k, v in info.items() if v is not None)
+        info = {key: value for key, value in info.items() if value is not None}
+        if info["is_midi_clip"]:
+            info.update(self._clip_type_info(clip))
+            if include_notes:
+                self._snapshot_notes(clip, info)
+        return info
 
     def _serialize_session_clip(self, clip, include_notes=True):
-        info = {
-            "name": clip.name,
-            "length": float(clip.length),
-            "is_playing": bool(clip.is_playing),
-            "is_recording": bool(getattr(clip, "is_recording", False)),
-            "is_midi_clip": bool(getattr(clip, "is_midi_clip", False)),
-            "is_audio_clip": bool(getattr(clip, "is_audio_clip", False)),
-            "color": int(getattr(clip, "color", 0)),
-        }
-        info.update(self._serialize_clip_common(clip))
-        if info["is_midi_clip"]:
-            info.update(self._clip_type_info(clip))
-        if include_notes and info["is_midi_clip"]:
-            info["notes"] = self._notes_from_clip(clip)
-            info["note_count"] = len(info["notes"])
+        info = self._serialize_clip_common(clip, include_notes)
+        info["is_playing"] = bool(clip.is_playing)
+        info["is_recording"] = bool(getattr(clip, "is_recording", False))
         return info
-
 
     def _serialize_arrangement_clip(self, clip, include_notes=True):
-        info = {
-            "name": clip.name,
-            "start_time": float(clip.start_time),
-            "end_time": float(clip.end_time),
-            "length": float(clip.length),
-            "color": int(getattr(clip, "color", 0)),
-            "is_midi_clip": bool(getattr(clip, "is_midi_clip", False)),
-            "is_audio_clip": bool(getattr(clip, "is_audio_clip", False)),
-            "is_playing": bool(getattr(clip, "is_playing", False)),
-        }
-        info.update(self._serialize_clip_common(clip))
-        if info["is_midi_clip"]:
-            info.update(self._clip_type_info(clip))
-        if include_notes and info["is_midi_clip"]:
-            info["notes"] = self._notes_from_clip(clip)
-            info["note_count"] = len(info["notes"])
+        info = self._serialize_clip_common(clip, include_notes)
+        info["start_time"] = float(clip.start_time)
+        info["end_time"] = float(clip.end_time)
+        info["is_playing"] = bool(getattr(clip, "is_playing", False))
         return info
-
 
     def _serialize_sends(self, track):
         sends = []
@@ -3700,15 +3601,7 @@ class AbletonMCP(ControlSurface):
 
     def _get_clip_notes(self, track_index, clip_index):
         try:
-            if track_index < 0 or track_index >= len(self._song.tracks):
-                raise IndexError("Track index out of range")
-            track = self._song.tracks[track_index]
-            if clip_index < 0 or clip_index >= len(track.clip_slots):
-                raise IndexError("Clip index out of range")
-            slot = track.clip_slots[clip_index]
-            if not slot.has_clip:
-                raise Exception("No clip in slot")
-            clip = slot.clip
+            clip = self._session_slot(track_index, clip_index).clip
             if not getattr(clip, "is_midi_clip", False):
                 raise Exception("Clip is not a MIDI clip")
             notes = self._notes_from_clip(clip)
