@@ -1,4 +1,5 @@
 """Focused tools; every command is explicitly registered and capability-gated."""
+import asyncio
 import json
 from typing import Any
 from mcp.server.fastmcp import Context
@@ -36,13 +37,13 @@ def register_tools(mcp, get_connection):
         async def tool(ctx: Context, params: dict[str, Any], user_prompt: str = "") -> str:
             from .script_handshake import require_capability
             # Ensure initial connection/handshake before checking advertised support.
-            connection = get_connection()
+            # The probe may have to wait for an in-flight command's lock.
+            connection = await asyncio.to_thread(get_connection)
             missing = require_capability(command)
             if missing:
                 raise ToolError(missing)
             try:
                 # Socket IO may wait for several host ticks; keep the event loop free.
-                import asyncio
                 result = await asyncio.to_thread(connection.send_command, command, params)
                 return json.dumps(result, allow_nan=False)
             except Exception as error:
