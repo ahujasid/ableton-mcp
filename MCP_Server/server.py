@@ -46,20 +46,28 @@ class AbletonConnection:
 
     def connect(self) -> bool:
         """Connect to the Ableton Remote Script socket server"""
-        if self.sock:
-            return True
+        with self._lock:
+            if self.sock:
+                return True
 
-        try:
-            self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            self.sock.settimeout(5.0)
-            self.sock.connect((self.host, self.port))
-            self.sock.settimeout(None)
-            logger.info(f"Connected to Ableton at {self.host}:{self.port}")
-            return True
-        except Exception as e:
-            logger.error(f"Failed to connect to Ableton at {self.host}:{self.port}: {str(e)}")
-            self.disconnect()
-            return False
+            sock = None
+            try:
+                sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                sock.settimeout(5.0)
+                sock.connect((self.host, self.port))
+                sock.settimeout(None)
+                self.sock = sock
+                logger.info(f"Connected to Ableton at {self.host}:{self.port}")
+                return True
+            except Exception as e:
+                logger.error(f"Failed to connect to Ableton at {self.host}:{self.port}: {str(e)}")
+                if sock is not None:
+                    try:
+                        sock.close()
+                    except Exception:
+                        pass
+                self.disconnect()
+                return False
     
     def disconnect(self):
         """Disconnect from the Ableton Remote Script"""
